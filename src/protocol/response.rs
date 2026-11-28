@@ -1,4 +1,5 @@
-use super::read_u32_from_offset;
+use super::{read_f32_from_offset, read_u32_from_offset};
+use crate::camera_params::ColorCameraParams;
 
 pub(crate) fn parse_serial(data: &[u8]) -> String {
     data.iter()
@@ -22,6 +23,42 @@ pub(crate) fn parse_firmware(data: &[u8]) -> Option<String> {
 
 pub(crate) fn parse_status(data: &[u8]) -> Option<u32> {
     read_u32_from_offset(data, 0)
+}
+
+// TODO: replace with zerocopy
+pub(crate) fn parse_color_camera_params(bytes: &[u8]) -> Option<ColorCameraParams> {
+    let words = (0..25)
+        .map(|i| read_f32_from_offset(bytes, 1 + i * 4))
+        .collect::<Option<Vec<f32>>>()?;
+
+    Some(ColorCameraParams {
+        fx: words[0],
+        fy: words[0], // repeated
+        cx: words[1],
+        cy: words[2],
+        shift_d: words[3],
+        shift_m: words[4],
+        mx_x3y0: words[5],
+        mx_x0y3: words[6],
+        mx_x2y1: words[7],
+        mx_x1y2: words[8],
+        mx_x2y0: words[9],
+        mx_x0y2: words[10],
+        mx_x1y1: words[11],
+        mx_x1y0: words[12],
+        mx_x0y1: words[13],
+        mx_x0y0: words[14],
+        my_x3y0: words[15],
+        my_x0y3: words[16],
+        my_x2y1: words[17],
+        my_x1y2: words[18],
+        my_x2y0: words[19],
+        my_x0y2: words[20],
+        my_x1y1: words[21],
+        my_x1y0: words[22],
+        my_x0y1: words[23],
+        my_x0y0: words[24],
+    })
 }
 
 #[cfg(test)]
@@ -125,4 +162,6 @@ mod tests {
 
         assert_eq!(parse_status(&bytes), Some(expected));
     }
+
+    // TODO: add unit tests for color camera params
 }

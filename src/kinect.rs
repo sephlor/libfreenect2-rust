@@ -5,6 +5,7 @@ use std::time::Duration;
 use log::{debug, error, info, warn};
 use nusb::DeviceInfo;
 
+use crate::camera_params::ColorCameraParams;
 use crate::decode::{self, FrameReceiver};
 use crate::error::{self, Error};
 use crate::host_memory::HostPool;
@@ -48,6 +49,7 @@ pub struct Kinect {
     rgb_stream: Option<BulkStream>,
     decode_thread: Option<JoinHandle<()>>,
     pool: Option<HostPool>,
+    color_camera_params: Option<ColorCameraParams>,
 }
 
 impl Kinect {
@@ -61,6 +63,10 @@ impl Kinect {
 
     pub fn firmware(&self) -> Option<&str> {
         self.firmware.as_deref()
+    }
+
+    pub fn color_camera_params(&self) -> Option<&ColorCameraParams> {
+        self.color_camera_params.as_ref()
     }
 
     pub fn open(serial: &str) -> error::Result<Self> {
@@ -85,18 +91,40 @@ impl Kinect {
     }
 
     fn open_info(info: &DeviceInfo) -> error::Result<Self> {
-        let serial = info
+        let device_serial = info
             .serial_number()
             .ok_or(Error::NoSerialNumber)?
             .to_owned();
         let usb = DeviceHandle::open(info)?;
         let mut tx = CommandTransaction::new(usb.control_and_rgb_interface())?;
 
+        // enable video function to read from the device and store the values
+        // then disable video function and handle any errors when parsing
         usb.set_video_function_enabled(true)?;
+        let _ = tx.execute(&Command::read_hardware_info())?;
         let firmware_bytes = tx.execute(&Command::read_firmware_versions());
+        let serial_bytes = tx.execute(&Command::read_serial_number());
+        // TODO: ReadDepthCameraParametersCommand
+        // TODO: setIrCameraParams (used for registration?)
+        // TODO: ReadP0TablesCommand
+        // TODO: something about getDepthPacketProcessor()->loadP0TablesFromCommandResponse
+        let params_bytes = tx.execute(&Command::read_color_camera_params());
         usb.set_video_function_enabled(false)?;
+
         let firmware = response::parse_firmware(&firmware_bytes?);
         info!("firmware: {}", firmware.as_deref().unwrap_or("unknown"));
+        let serial = response::parse_serial(&serial_bytes?);
+        info!("serial number: {serial}");
+        if serial != device_serial {
+            warn!(
+                "serial number reported by nusb {device_serial} differs \
+                from serial number {serial} in device protocol"
+            );
+        }
+        let color_camera_params = response::parse_color_camera_params(&params_bytes?);
+        if color_camera_params.is_none() {
+            warn!("failed to read color camera params");
+        }
 
         Ok(Self {
             usb,
@@ -107,6 +135,7 @@ impl Kinect {
             rgb_stream: None,
             decode_thread: None,
             pool: None,
+            color_camera_params,
         })
     }
 
@@ -156,29 +185,6 @@ impl Kinect {
         info!("starting");
 
         self.usb.set_video_function_enabled(true)?;
-
-        self.tx.execute(&Command::read_hardware_info())?;
-
-        let serial_bytes = self.tx.execute(&Command::read_serial_number())?;
-        let new_serial = response::parse_serial(&serial_bytes);
-        info!("serial number: {new_serial}");
-
-        if new_serial != self.serial {
-            warn!(
-                "serial number reported by nusb {} differs \
-                from serial number {} in device protocol",
-                self.serial, new_serial
-            );
-        }
-
-        // MAYBE TODO: ReadDepthCameraParametersCommand
-        // MAYBE TODO: setIrCameraParams (used for registration?)
-
-        // MAYBE TODO: ReadP0TablesCommand
-        // MAYBE TODO: something about getDepthPacketProcessor()->loadP0TablesFromCommandResponse
-
-        self.tx.execute(&Command::read_rgb_camera_params())?;
-        // TODO: setColorCameraParams (used for registration?)
 
         self.tx
             .execute(&Command::set_mode_enabled_with_param(0x00640064))?;

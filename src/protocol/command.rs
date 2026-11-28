@@ -22,11 +22,11 @@ impl Command {
     const SERIAL_NUMBER_LEN: u32 = 0x80;
     const CAMERA_PARAMS_LEN_MAX: u32 = 0x1C_00_00;
     // The total bytes in libfreenect2's RgbCameraParamsResponse (response.h:176-218)
-    const RGB_CAMERA_PARAMS_RESPONSE: u32 = 12981;
+    const COLOR_CAMERA_PARAMS_RESPONSE: u32 = 12981;
     const STATUS_LEN: u32 = 0x04;
 
     const SERIAL_NUMBER_PAGE: u32 = 0x01;
-    const RGB_CAMERA_PARAM: u32 = 0x04;
+    const COLOR_CAMERA_PARAM: u32 = 0x04;
 
     pub(super) fn max_response_len(&self) -> usize {
         self.max_response_len as usize
@@ -78,12 +78,12 @@ impl Command {
         }
     }
 
-    pub(crate) fn read_rgb_camera_params() -> Self {
+    pub(crate) fn read_color_camera_params() -> Self {
         Self {
             id: Self::READ_DATA_PAGE,
             max_response_len: Self::CAMERA_PARAMS_LEN_MAX,
-            min_response_len: Self::RGB_CAMERA_PARAMS_RESPONSE,
-            params: vec![Self::RGB_CAMERA_PARAM],
+            min_response_len: Self::COLOR_CAMERA_PARAMS_RESPONSE,
+            params: vec![Self::COLOR_CAMERA_PARAM],
         }
     }
 
