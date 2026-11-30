@@ -49,6 +49,9 @@ pub enum Error {
 
     #[error("already streaming, if this is a mistake an earlier stop call may have failed")]
     AlreadyStreaming,
+
+    #[error("decoder setup failed, see the log for details")]
+    DecoderSetup,
 }
 
 pub type Result<T> = std::result::Result<T, Error>;

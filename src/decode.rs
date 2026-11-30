@@ -130,10 +130,15 @@ impl FrameReceiver {
 }
 
 /// Decodes on the GPU with nvJPEG.
+///
+/// Sends on `ready` once setup (CUDA context, nvJPEG handle and state)
+/// succeeds. If setup fails, `ready` drops without sending, so
+/// `Kinect::start` can fail before streaming begins.
 #[cfg(feature = "cuda")]
 pub(crate) fn run_gpu(
     packets: Receiver<JpegPacket>,
     frames: SyncSender<Frame>,
+    ready: SyncSender<()>,
 ) -> error::Result<()> {
     // Retains device 0's primary context, the same one HostPool uses, so the
     // pinned packet buffers are valid here. nvJPEG and the copies share one
@@ -142,12 +147,13 @@ pub(crate) fn run_gpu(
     let stream = context.new_stream()?;
     let handle = Handle::new()?;
     let mut state = State::new(&handle)?;
+    let (major, minor, patch) = nvjpeg::version()?;
+    let _ = ready.send(());
 
     // TODO: replace with a device pool eventually
     let mut output_buffer: Option<DeviceBuffer<u8>> = None;
     let mut dropped = 0u64;
 
-    let (major, minor, patch) = nvjpeg::version()?;
     info!("decoding on the GPU (nvJPEG {major}.{minor}.{patch})");
     for packet in packets {
         let jpeg_bytes = packet.jpeg_data();
@@ -202,13 +208,17 @@ pub(crate) fn run_gpu(
 }
 
 /// Decodes on the CPU with zune-jpeg.
+///
+/// Has no setup that can fail, so it sends on `ready` straight away.
 #[cfg_attr(feature = "cuda", allow(dead_code))]
 pub(crate) fn run_cpu(
     packets: Receiver<JpegPacket>,
     frames: SyncSender<Frame>,
+    ready: SyncSender<()>,
 ) -> error::Result<()> {
     let options = DecoderOptions::default().jpeg_set_out_colorspace(ColorSpace::RGB);
     let mut dropped = 0u64;
+    let _ = ready.send(());
 
     info!("decoding on the CPU (zune-jpeg)");
     for packet in packets {

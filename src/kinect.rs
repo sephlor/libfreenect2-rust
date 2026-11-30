@@ -153,22 +153,29 @@ impl Kinect {
 
         let parser = RgbStreamParser::new(pool);
 
-        // TODO: count drops for both
+        // TODO: count drops for packets and frames
         let (packet_tx, packet_rx) = mpsc::sync_channel::<JpegPacket>(1);
         let (frame_tx, frame_rx) = mpsc::sync_channel(1);
+        let (ready_tx, ready_rx) = mpsc::sync_channel(1);
 
         #[cfg(feature = "cuda")]
         let decoder = decode::run_gpu;
         #[cfg(not(feature = "cuda"))]
         let decoder = decode::run_cpu;
 
-        self.decode_thread = Some(thread::Builder::new().name("decode".into()).spawn(
-            move || {
-                if let Err(e) = decoder(packet_rx, frame_tx) {
+        let decode_thread = thread::Builder::new()
+            .name("decode".into())
+            .spawn(move || {
+                if let Err(e) = decoder(packet_rx, frame_tx, ready_tx) {
                     error!("decode thread failed: {e}");
                 }
-            },
-        )?);
+            })?;
+
+        if ready_rx.recv().is_err() {
+            let _ = decode_thread.join();
+            return Err(Error::DecoderSetup);
+        }
+        self.decode_thread = Some(decode_thread);
 
         // TODO: pass a closure to start_rgb instead?
         if let Err(start_err) = self.start_rgb(parser, packet_tx) {
@@ -252,6 +259,7 @@ impl Kinect {
 
             let mut result = self.usb.set_ir_interface_enabled(false);
 
+            // send all and then report the first error
             let commands = [
                 Command::set_mode_enabled_with_param(0x00640064),
                 Command::set_mode_disabled(),
