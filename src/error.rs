@@ -2,7 +2,7 @@
 #[non_exhaustive]
 pub enum Error {
     #[error("IO error: {0}")]
-    ThreadSpawn(#[from] std::io::Error),
+    Io(#[from] std::io::Error),
 
     #[error("USB error: {0}")]
     Usb(#[source] UsbError),
