@@ -15,7 +15,7 @@ use glutin::context::{
 use glutin::display::{GetGlDisplay, GlDisplay};
 use glutin::surface::{GlSurface, Surface, SwapInterval, WindowSurface};
 use glutin_winit::{DisplayBuilder, GlWindow};
-use libfreenect2_rust::{Frame, FrameReceiver};
+use libfreenect2_rust::{Frame, FrameReceiver, RecvError};
 use log::{debug, info, warn};
 use winit::application::ApplicationHandler;
 use winit::dpi::LogicalSize;
@@ -332,14 +332,21 @@ impl ApplicationHandler for App {
             WindowEvent::RedrawRequested => {
                 // Take a new frame if one is waiting, without blocking.
                 // Otherwise the last uploaded image is drawn again.
-                if let Ok(frame) = self.frames.try_recv() {
-                    debug!(
-                        "seq {}: {}x{}",
-                        frame.sequence(),
-                        frame.width(),
-                        frame.height()
-                    );
-                    renderer.upload(&frame);
+                match self.frames.try_recv() {
+                    Ok(frame) => {
+                        debug!(
+                            "seq {}: {}x{}",
+                            frame.sequence(),
+                            frame.width(),
+                            frame.height()
+                        );
+                        renderer.upload(&frame);
+                    }
+                    Err(RecvError::Disconnected) => {
+                        warn!("stream disconnected, stopping");
+                        event_loop.exit();
+                    }
+                    Err(_) => {}
                 }
                 renderer.draw();
                 // Ask for the next redraw right away; vsync in `draw` paces it.
