@@ -14,17 +14,20 @@ use crate::rgb::{JpegPacket, RgbStreamParser};
 use crate::usb::bulk_stream::BulkStream;
 use crate::usb::{self, DeviceHandle};
 
+/// A connected Kinect that hasn't been opened, from [`list_kinects`].
 #[derive(Debug, Clone)]
 pub struct KinectInfo {
     serial: String,
 }
 
 impl KinectInfo {
+    /// USB serial number. Pass it to [`Kinect::open`].
     pub fn serial(&self) -> &str {
         &self.serial
     }
 }
 
+/// Lists connected Kinect v2 devices.
 pub fn list_kinects() -> error::Result<Vec<KinectInfo>> {
     let kinects = usb::find_kinects()?;
     info!("found {} Kinect(s)", kinects.len());
@@ -39,6 +42,9 @@ pub fn list_kinects() -> error::Result<Vec<KinectInfo>> {
         .collect())
 }
 
+/// An open Kinect v2.
+///
+/// Dropping it closes the device, stopping the stream first if needed.
 #[derive(Debug)]
 pub struct Kinect {
     usb: DeviceHandle,
@@ -57,18 +63,24 @@ impl Kinect {
     const STATUS_REGISTER: u32 = 0x090000;
     const STATUS_POLL_INTERVAL: Duration = Duration::from_millis(100);
 
+    /// Serial number reported by the device.
     pub fn serial(&self) -> &str {
         &self.serial
     }
 
+    /// Firmware version, or `None` if it couldn't be read.
     pub fn firmware(&self) -> Option<&str> {
         self.firmware.as_deref()
     }
 
+    /// Color camera parameters, or `None` if they couldn't be read.
     pub fn color_camera_params(&self) -> Option<&ColorCameraParams> {
         self.color_camera_params.as_ref()
     }
 
+    /// Opens the Kinect with this serial number (see [`list_kinects`]).
+    ///
+    /// Resets the USB device first, which takes about a second.
     pub fn open(serial: &str) -> error::Result<Self> {
         let kinects = usb::find_kinects()?;
         if kinects.is_empty() {
@@ -83,6 +95,7 @@ impl Kinect {
         Self::open_info(kinect_info)
     }
 
+    /// Opens the first Kinect found. Like [`open`](Self::open) otherwise.
     pub fn open_default() -> error::Result<Self> {
         let kinects = usb::find_kinects()?;
         info!("found {} Kinect(s)", kinects.len());
@@ -139,6 +152,10 @@ impl Kinect {
         })
     }
 
+    /// Starts the color stream and returns the receiver for its frames.
+    ///
+    /// Decodes on the GPU with the `cuda` feature, otherwise on the CPU. On
+    /// error nothing is left running.
     pub fn start(&mut self) -> error::Result<FrameReceiver> {
         match self.state {
             State::Closed => return Err(Error::DeviceClosed),
@@ -244,6 +261,9 @@ impl Kinect {
         Ok(())
     }
 
+    /// Stops the stream. The receiver from [`start`](Self::start) then
+    /// returns [`RecvError::Disconnected`](crate::RecvError::Disconnected).
+    /// Does nothing if not streaming.
     pub fn stop(&mut self) -> error::Result<()> {
         if self.state == State::Streaming {
             info!("stopping stream");
@@ -290,6 +310,8 @@ impl Kinect {
         Ok(())
     }
 
+    /// Stops the stream if needed and closes the device. Use this instead of
+    /// dropping to see the error.
     pub fn close(mut self) -> error::Result<()> {
         self.close_inner()
     }

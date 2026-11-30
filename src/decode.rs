@@ -17,6 +17,7 @@ use crate::error::Error;
 use crate::nvjpeg::{self, Handle, State};
 use crate::rgb::JpegPacket;
 
+/// A decoded color image with the camera metadata from its packet.
 pub struct Frame {
     width: usize,
     height: usize,
@@ -29,34 +30,43 @@ pub struct Frame {
 }
 
 impl Frame {
+    /// Width in pixels.
     pub fn width(&self) -> usize {
         self.width
     }
 
+    /// Height in pixels.
     pub fn height(&self) -> usize {
         self.height
     }
 
+    /// Pixels as packed RGB, 3 bytes per pixel, rows top to bottom.
     pub fn data(&self) -> &[u8] {
         &self.data
     }
 
+    /// Packet sequence number from the device.
     pub fn sequence(&self) -> u32 {
         self.sequence
     }
 
+    /// Device timestamp in units of 0.125 ms. Usually increases by about 266
+    /// per frame at 30 Hz, or 533 at 15 Hz.
     pub fn timestamp(&self) -> u32 {
         self.timestamp
     }
 
+    /// Exposure, from about 0.5 (bright scene) to about 60 (lens covered).
     pub fn exposure(&self) -> f32 {
         self.exposure
     }
 
+    /// Gain, from 1.0 (bright scene) to 1.5 (lens covered).
     pub fn gain(&self) -> f32 {
         self.gain
     }
 
+    /// Gamma, from 1.0 (bright scene) to 6.4 (lens covered).
     pub fn gamma(&self) -> f32 {
         self.gamma
     }
@@ -90,16 +100,29 @@ impl fmt::Debug for Frame {
     }
 }
 
+/// Why [`FrameReceiver`] didn't return a frame.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
 #[non_exhaustive]
 pub enum RecvError {
+    /// No frame is ready yet (`try_recv`), or none arrived in time
+    /// (`recv_timeout`).
     #[error("no frame ready")]
     Empty,
 
+    /// The stream has ended and no more frames will arrive, for example after
+    /// `stop` or if the device was unplugged.
     #[error("stream stopped")]
     Disconnected,
 }
 
+/// Receives decoded frames from a stream started by
+/// [`Kinect::start`](crate::Kinect::start).
+///
+/// Holds at most one frame. If it isn't taken before the next one is
+/// decoded, the newer frame is dropped.
+///
+/// Iterating (`for frame in &frames`) blocks like [`recv`](Self::recv) and
+/// ends when the stream does.
 #[derive(Debug)]
 pub struct FrameReceiver {
     frames: Receiver<Frame>,
@@ -110,10 +133,12 @@ impl FrameReceiver {
         Self { frames }
     }
 
+    /// Blocks until a frame arrives or the stream ends.
     pub fn recv(&self) -> Result<Frame, RecvError> {
         self.frames.recv().map_err(|_| RecvError::Disconnected)
     }
 
+    /// Like [`recv`](Self::recv), but gives up after `timeout`.
     pub fn recv_timeout(&self, timeout: Duration) -> Result<Frame, RecvError> {
         self.frames.recv_timeout(timeout).map_err(|e| match e {
             RecvTimeoutError::Timeout => RecvError::Empty,
@@ -121,11 +146,60 @@ impl FrameReceiver {
         })
     }
 
+    /// Returns a frame if one is ready, without blocking.
     pub fn try_recv(&self) -> Result<Frame, RecvError> {
         self.frames.try_recv().map_err(|e| match e {
             TryRecvError::Empty => RecvError::Empty,
             TryRecvError::Disconnected => RecvError::Disconnected,
         })
+    }
+
+    /// Iterates over frames, blocking for each one, until the stream ends.
+    pub fn iter(&self) -> FrameIter<'_> {
+        FrameIter(self.frames.iter())
+    }
+}
+
+impl<'a> IntoIterator for &'a FrameReceiver {
+    type Item = Frame;
+    type IntoIter = FrameIter<'a>;
+
+    fn into_iter(self) -> FrameIter<'a> {
+        self.iter()
+    }
+}
+
+impl IntoIterator for FrameReceiver {
+    type Item = Frame;
+    type IntoIter = FrameIntoIter;
+
+    fn into_iter(self) -> FrameIntoIter {
+        FrameIntoIter(self.frames.into_iter())
+    }
+}
+
+/// Borrowing iterator over a [`FrameReceiver`], from
+/// [`FrameReceiver::iter`]. Ends when the stream does.
+#[derive(Debug)]
+pub struct FrameIter<'a>(std::sync::mpsc::Iter<'a, Frame>);
+
+impl Iterator for FrameIter<'_> {
+    type Item = Frame;
+
+    fn next(&mut self) -> Option<Frame> {
+        self.0.next()
+    }
+}
+
+/// Owning iterator over a [`FrameReceiver`]. Ends when the stream does.
+#[derive(Debug)]
+pub struct FrameIntoIter(std::sync::mpsc::IntoIter<Frame>);
+
+impl Iterator for FrameIntoIter {
+    type Item = Frame;
+
+    fn next(&mut self) -> Option<Frame> {
+        self.0.next()
     }
 }
 

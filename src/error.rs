@@ -1,62 +1,98 @@
+/// Errors returned by this crate.
 #[derive(Debug, thiserror::Error)]
 #[non_exhaustive]
 pub enum Error {
+    /// An OS-level IO error, such as failing to spawn a thread.
     #[error("IO error: {0}")]
     Io(#[from] std::io::Error),
 
+    /// A USB call failed.
     #[error("USB error: {0}")]
     Usb(#[source] UsbError),
 
+    /// A CUDA driver call failed.
     #[cfg(feature = "cuda")]
     #[error("CUDA driver error: {0}")]
     CudaDriver(#[from] cuda_core::DriverError),
 
+    /// CUDA device setup failed.
     #[cfg(feature = "cuda")]
     #[error("CUDA device error: {0}")]
     CudaDevice(#[from] cuda_async::error::DeviceError),
 
+    /// An nvJPEG call returned this non-success status.
     #[cfg(feature = "cuda")]
     #[error("nvJPEG call failed with status {0}")]
     NvJpeg(std::ffi::c_int),
 
+    /// The decode output buffer is smaller than the image.
     #[cfg(feature = "cuda")]
     #[error("decode output buffer too small: need {needed} bytes, got {got}")]
-    OutputTooSmall { needed: usize, got: usize },
+    OutputTooSmall {
+        /// Bytes the image needs.
+        needed: usize,
+        /// Bytes the buffer has.
+        got: usize,
+    },
 
+    /// No Kinect is connected.
     #[error("no Kinect device found")]
     NoDevice,
 
+    /// No connected Kinect has this serial number.
     #[error("no Kinect found with serial number {serial}")]
-    DeviceNotFound { serial: String },
+    DeviceNotFound {
+        /// The serial number that was asked for.
+        serial: String,
+    },
 
+    /// The Kinect didn't report a USB serial number.
     #[error("Kinect has no USB serial number")]
     NoSerialNumber,
 
+    /// A command response was shorter than expected.
     #[error("response too short: expected at least {expected} bytes, got {got}")]
-    ResponseTooShort { expected: usize, got: usize },
+    ResponseTooShort {
+        /// Minimum expected length.
+        expected: usize,
+        /// Length received.
+        got: usize,
+    },
 
+    /// A command wasn't fully sent.
     #[error("short write: expected to send {expected} bytes, sent {got}")]
-    ShortWrite { expected: usize, got: usize },
+    ShortWrite {
+        /// Bytes that should have been sent.
+        expected: usize,
+        /// Bytes actually sent.
+        got: usize,
+    },
 
+    /// The device sent its completion message before the response data.
     #[error("received response complete before the response data")]
     PrematureResponseComplete,
 
+    /// The device's completion message was missing or malformed.
     #[error("missing or malformed response complete")]
     MissingResponseComplete,
 
+    /// The device has been closed.
     #[error("device closed")]
     DeviceClosed,
 
+    /// `start` was called while already streaming.
     #[error("already streaming, if this is a mistake an earlier stop call may have failed")]
     AlreadyStreaming,
 
+    /// The decoder failed to set up. The reason is logged.
     #[error("decoder setup failed, see the log for details")]
     DecoderSetup,
 }
 
+/// `Result` with this crate's [`Error`].
 pub type Result<T> = std::result::Result<T, Error>;
 
-/// USB failures not part of public API.
+/// A USB failure. Opaque so the USB library isn't part of the public API.
 #[derive(Debug, thiserror::Error)]
 #[error(transparent)]
 pub struct UsbError(UsbErrorKind);
