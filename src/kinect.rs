@@ -157,22 +157,26 @@ impl Kinect {
         let (packet_tx, packet_rx) = mpsc::sync_channel::<JpegPacket>(1);
         let (frame_tx, frame_rx) = mpsc::sync_channel(1);
 
-        // TODO: pass a closure instead?
-        self.start_rgb(parser, packet_tx)?;
-
         #[cfg(feature = "cuda")]
         let decoder = decode::run_gpu;
         #[cfg(not(feature = "cuda"))]
         let decoder = decode::run_cpu;
 
-        let decode_thread = thread::Builder::new()
-            .name("decode".into())
-            .spawn(move || {
+        self.decode_thread = Some(thread::Builder::new().name("decode".into()).spawn(
+            move || {
                 if let Err(e) = decoder(packet_rx, frame_tx) {
                     error!("decode thread failed: {e}");
                 }
-            })?;
-        self.decode_thread = Some(decode_thread);
+            },
+        )?);
+
+        // TODO: pass a closure to start_rgb instead?
+        if let Err(start_err) = self.start_rgb(parser, packet_tx) {
+            if let Err(stop_err) = self.stop() {
+                warn!("cleanup after failed start also failed: {stop_err}")
+            }
+            return Err(start_err);
+        }
 
         Ok(FrameReceiver::new(frame_rx))
     }
@@ -183,6 +187,9 @@ impl Kinect {
         packets: SyncSender<JpegPacket>,
     ) -> error::Result<()> {
         info!("starting");
+
+        // means teardown required
+        self.state = State::Streaming;
 
         self.usb.set_video_function_enabled(true)?;
 
@@ -222,7 +229,6 @@ impl Kinect {
         debug!("status: {:?}", status);
 
         self.tx.execute(&Command::set_streaming_enabled())?;
-        self.state = State::Streaming;
         info!("streaming enabled");
 
         let stream = BulkStream::start(self.usb.control_and_rgb_interface(), parser, packets)?;
@@ -244,19 +250,29 @@ impl Kinect {
                 error!("decode thread panicked");
             }
 
-            self.usb.set_ir_interface_enabled(false)?;
+            let mut result = self.usb.set_ir_interface_enabled(false);
 
-            self.tx
-                .execute(&Command::set_mode_enabled_with_param(0x00640064))?;
-            self.tx.execute(&Command::set_mode_disabled())?;
-            self.tx.execute(&Command::stop())?;
-            self.tx.execute(&Command::set_streaming_disabled())?;
-            self.tx.execute(&Command::set_mode_enabled())?;
-            self.tx.execute(&Command::set_mode_disabled())?;
-            self.tx.execute(&Command::set_mode_enabled())?;
-            self.tx.execute(&Command::set_mode_disabled())?;
+            let commands = [
+                Command::set_mode_enabled_with_param(0x00640064),
+                Command::set_mode_disabled(),
+                Command::stop(),
+                Command::set_streaming_disabled(),
+                Command::set_mode_enabled(),
+                Command::set_mode_disabled(),
+                Command::set_mode_enabled(),
+                Command::set_mode_disabled(),
+            ];
+            for command in &commands {
+                let sent = self
+                    .tx
+                    .execute(command)
+                    .map(drop)
+                    .inspect_err(|e| warn!("{command:?} failed while stopping {e}"));
+                result = result.and(sent);
+            }
 
-            self.usb.set_video_function_enabled(false)?;
+            result = result.and(self.usb.set_video_function_enabled(false));
+            result?;
 
             self.state = State::Open;
             info!("streaming stopped");
