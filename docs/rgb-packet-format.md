@@ -82,9 +82,10 @@ aligned. C++ needs `__attribute__((packed))` for that; decoding with
 
 ## 4. Accumulating a frame
 
-USB transfers are `rgb_xfer_size = 0x4000` (16 KB) on Linux
-(`libfreenect2.cpp:847`; 1 MB on Windows, overridable with
-`LIBFREENECT2_RGB_TRANSFER_SIZE`). One frame spans many transfers.
+USB transfers are 16 KB: `BulkStream::XFER_SIZE = 0x4000` in
+[`src/usb/bulk_stream.rs`](../src/usb/bulk_stream.rs). The C++ uses the same
+`rgb_xfer_size` on Linux (`libfreenect2.cpp:847`; 1 MB on Windows, overridable
+with `LIBFREENECT2_RGB_TRANSFER_SIZE`). One frame spans many transfers.
 `RgbStreamParser::parse_packets(data)` is called once per transfer.
 
 ```
@@ -94,7 +95,7 @@ call 1   [H|████████]                                           
 call 2   [H|████████|████████]                                  no footer → append
 call 3   [H|████████|████████|████████]                         no footer → append
   …
-call N   [H|████████|████████|████████| … |███▒▒░░░░▓▓▓▓]        footer! → get_jpeg_packet
+call N   [H|████████|████████|████████| … |███▒▒░░░░▓▓▓▓]        footer! → complete_packet
                                               │ │  │   └ footer (56 B)
                                               │ │  └ filler
                                               │ └ pad
@@ -105,18 +106,24 @@ What `parse_packets` does:
 
 - **No packet in progress** (`self.packet` is `None`): read `sequence` and
   `magic_jpeg` at offsets 0 and 4 with `read_u32_from_offset`. If
-  `magic_jpeg == MAGIC_JPEG`, start a new `JpegPacket` with `jpeg_data`
-  pre-allocated to `BUFFER_SIZE` (2 MB) and holding `data[RGB_HEADER_SIZE..]`.
-  Otherwise ignore the chunk.
+  `magic_jpeg == MAGIC_JPEG`, start a new `JpegPacket`. Its `jpeg_data` is a
+  `HostBuffer` from `pool.alloc(BUFFER_SIZE)` (4 MB), holding
+  `data[RGB_HEADER_SIZE..]`. If the allocation fails ("buffer failed"), or the
+  magic doesn't match, ignore the chunk.
 - **Packet in progress**: `self.packet.take()` moves the packet out, then
   `RawRgbPacketFooter::from_bytes(data)` checks the last `RGB_FOOTER_SIZE`
   bytes of *this chunk*.
-  - No footer: if `jpeg_data.len() + data.len() > BUFFER_SIZE`, drop the packet
-    ("buffer overflow!"); otherwise append `data` and put the packet back with
-    `self.packet.replace(packet)`.
-  - Footer found: `get_jpeg_packet(packet, data, footer)` validates and
+  - No footer: append `data` with `jpeg_data.extend_from_slice(data)`. If that
+    returns `false`, drop the packet ("buffer overflow!"); otherwise put it back
+    with `self.packet.replace(packet)`.
+  - Footer found: `complete_packet(packet, data, footer)` validates and
     finishes the frame (sections 5–6). `self.packet` stays `None` either way,
     so the next chunk must start with a new header.
+
+`HostBuffer::extend_from_slice` copies nothing and returns `false` when the
+result would exceed `BUFFER_SIZE`. With the `cuda` feature it also returns
+`false` if the CUDA copy or the stream synchronize fails, so the
+"buffer overflow!" message can mean that too.
 
 This differs from the C++, which appends every chunk to one buffer `fb` and
 checks the tail of the **whole buffer** after each append. Here only the
@@ -125,7 +132,7 @@ last transfer. The filler and pad don't have to (next section).
 
 ## 5. Trimming the filler
 
-`get_jpeg_packet` first works out how much of the final chunk is JPEG. Two
+`complete_packet` first works out how much of the final chunk is JPEG. Two
 cases, depending on whether the filler + footer fit inside `data`:
 
 **Filler starts inside `data`** (`filler_length + RGB_FOOTER_SIZE < data.len()`):
@@ -138,7 +145,7 @@ data:  [ jpeg_tail … FF D9 A5 A5 | Z Z Z … Z | footer ]
 jpeg_tail = &data[..filler_start]   → appended to packet.jpeg_data
 ```
 
-The append is checked against `BUFFER_SIZE` first ("buffer overflow!").
+If the append fails, the packet is dropped ("buffer overflow!").
 
 **Filler overruns into the previous chunk** (`filler_length + RGB_FOOTER_SIZE >= data.len()`):
 
@@ -181,14 +188,15 @@ are both `eoi`; the `idx >= 2` check is line 135's `if (length_no_filler < i + 2
 
 ## 7. Validation, in order
 
-`get_jpeg_packet` returns `Option<JpegPacket>`. Any failed check logs
-"dropped a packet" and returns `None`.
+`complete_packet` returns `Option<JpegPacket>`. A failed check logs
+"dropped a packet" and returns `None`, except a failed append in step 3, which
+logs "buffer overflow!" instead.
 
 1. `footer.sequence == packet.sequence`.
 2. `packet_size == footer.packet_size`, where
    `packet_size = RGB_HEADER_SIZE + packet.jpeg_data.len() + data.len()`.
-3. Trim the filler (section 5). Appending `jpeg_tail` must not exceed
-   `BUFFER_SIZE`.
+3. Trim the filler (section 5). Appending `jpeg_tail`, if there is one, must
+   succeed.
 4. `FF D9` found within the last 0–3 positions (section 6).
 5. Valid: truncate to `eoi`, set `jpeg_data_length`, copy `timestamp`,
    `exposure`, `gain`, `gamma` from the footer, return `Some(packet)`.
@@ -199,7 +207,7 @@ are both `eoi`; the `idx >= 2` check is line 135's `if (length_no_filler < i + 2
 |-----------------------------|-----------------------------------------|
 | `RgbStreamParser`           | `RgbPacketStreamParser`                 |
 | `parse_packets`             | `onDataReceived` (line 82)              |
-| `get_jpeg_packet`           | body of the footer `if` (lines 112–174) |
+| `complete_packet`           | body of the footer `if` (lines 112–174) |
 | `JpegPacket`                | `RgbPacket` (`include/internal/libfreenect2/rgb_packet_processor.h:43`) |
 | `JpegPacket.jpeg_data`      | `fb.data` (minus the header) / `rgb_packet.jpeg_buffer` |
 | `JpegPacket.jpeg_data_length` | `rgb_packet.jpeg_buffer_length`       |
@@ -212,7 +220,7 @@ are both `eoi`; the `idx >= 2` check is line 135's `if (length_no_filler < i + 2
 | `magic_jpeg` / `MAGIC_JPEG` | `magic_footer` / `0x42424242`           |
 | `RGB_HEADER_SIZE`           | `sizeof(RawRgbPacket)`                  |
 | `RGB_FOOTER_SIZE`           | `sizeof(RgbPacketFooter)`               |
-| `BUFFER_SIZE`               | `buffer_size_` (line 65)                |
+| `BUFFER_SIZE` (4 MB)        | `buffer_size_` (2 MB, line 65)          |
 | `packet.jpeg_data.len()` after trimming filler | `length_no_filler` (line 132) |
 | `idx`                       | `eoi` (line 137)                        |
 | `eoi`                       | `jpeg_length` (line 130)                |
