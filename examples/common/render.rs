@@ -5,6 +5,7 @@
 //! `ApplicationHandler` methods on `App` as events arrive.
 use std::error::Error;
 use std::num::NonZeroU32;
+use std::time::Instant;
 
 use glow::HasContext;
 use glutin::config::{Api, ConfigTemplateBuilder};
@@ -53,6 +54,7 @@ const RGB_BYTES_PER_PIXEL: usize = 3;
 struct App {
     renderer: Option<Renderer>,
     frames: FrameReceiver,
+    deadline: Option<Instant>,
 }
 
 struct Renderer {
@@ -332,6 +334,11 @@ impl ApplicationHandler for App {
             WindowEvent::RedrawRequested => {
                 // Take a new frame if one is waiting, without blocking.
                 // Otherwise the last uploaded image is drawn again.
+
+                if self.deadline.is_some_and(|d| Instant::now() > d) {
+                    info!("reached deadline, stopping");
+                    event_loop.exit();
+                }
                 match self.frames.try_recv() {
                     Ok(frame) => {
                         debug!(
@@ -358,11 +365,12 @@ impl ApplicationHandler for App {
 }
 
 /// Opens the window and blocks until it's closed. Must run on the main thread.
-pub(crate) fn run(frames: FrameReceiver) -> Result<(), Box<dyn Error>> {
+pub(crate) fn run(frames: FrameReceiver, deadline: Option<Instant>) -> Result<(), Box<dyn Error>> {
     let event_loop = EventLoop::new()?;
     let mut app = App {
         renderer: None,
         frames,
+        deadline,
     };
     event_loop.run_app(&mut app)?;
     Ok(())

@@ -1,3 +1,7 @@
+use std::fmt::Debug;
+use std::fs::write;
+use std::io::BufWriter;
+use std::path::Path;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{SyncSender, TrySendError};
@@ -88,6 +92,12 @@ fn run(
         match completion.status {
             Ok(()) => {
                 if let Some(packet) = parser.parse_packets(&completion.buffer) {
+                    /* write output here, comment out when not in use
+                    let _ = write(
+                        format!("output/complete_packets/packet_{}.jpeg", packet.sequence()),
+                        packet.jpeg_data(),
+                    );
+                    // */
                     match packets.try_send(packet) {
                         Err(TrySendError::Disconnected(_)) => {
                             error!("receiver disconnected, stopping");

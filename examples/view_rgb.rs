@@ -2,6 +2,7 @@ mod common;
 
 use std::error::Error;
 use std::process::ExitCode;
+use std::time::{Duration, Instant};
 
 use libfreenect2_rust::Kinect;
 use log::error;
@@ -29,7 +30,9 @@ fn run() -> Result<(), Box<dyn Error>> {
 
     let frames = kinect.start()?;
 
-    let render_result = render::run(frames);
+    let _deadline = Some(Instant::now() + Duration::new(30, 0));
+
+    let render_result = render::run(frames, None);
 
     kinect.stop()?;
     kinect.close()?;
