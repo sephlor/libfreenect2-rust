@@ -1,7 +1,4 @@
 use std::fmt::Debug;
-use std::fs::write;
-use std::io::BufWriter;
-use std::path::Path;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{SyncSender, TrySendError};
@@ -93,6 +90,7 @@ fn run(
             Ok(()) => {
                 if let Some(packet) = parser.parse_packets(&completion.buffer) {
                     /* write output here, comment out when not in use
+                    // maybe save timestamp also
                     let _ = write(
                         format!("output/complete_packets/packet_{}.jpeg", packet.sequence()),
                         packet.jpeg_data(),
