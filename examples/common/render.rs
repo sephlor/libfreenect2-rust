@@ -16,7 +16,7 @@ use glutin::context::{
 use glutin::display::{GetGlDisplay, GlDisplay};
 use glutin::surface::{GlSurface, Surface, SwapInterval, WindowSurface};
 use glutin_winit::{DisplayBuilder, GlWindow};
-use libfreenect2_rust::{Frame, FrameReceiver, RecvError};
+use libfreenect2_rust::{Frame, FrameReceiver, Metrics, RecvError};
 use log::{debug, info, warn};
 use winit::application::ApplicationHandler;
 use winit::dpi::LogicalSize;
@@ -55,6 +55,7 @@ struct App {
     renderer: Option<Renderer>,
     frames: FrameReceiver,
     deadline: Option<Instant>,
+    metrics: Metrics,
 }
 
 struct Renderer {
@@ -327,6 +328,7 @@ impl ApplicationHandler for App {
                     },
                 ..
             } => {
+                self.metrics.print_report();
                 info!("window closed");
                 event_loop.exit();
             }
@@ -341,6 +343,8 @@ impl ApplicationHandler for App {
                 }
                 match self.frames.try_recv() {
                     Ok(frame) => {
+                        let decode_duration = frame.decode_end() - frame.decode_start();
+                        self.metrics.decode_times.push(decode_duration);
                         debug!(
                             "seq {}: {}x{}",
                             frame.sequence(),
@@ -350,6 +354,7 @@ impl ApplicationHandler for App {
                         renderer.upload(&frame);
                     }
                     Err(RecvError::Disconnected) => {
+                        self.metrics.print_report();
                         warn!("stream disconnected, stopping");
                         event_loop.exit();
                     }
@@ -371,6 +376,7 @@ pub(crate) fn run(frames: FrameReceiver, deadline: Option<Instant>) -> Result<()
         renderer: None,
         frames,
         deadline,
+        metrics: Metrics::new(),
     };
     event_loop.run_app(&mut app)?;
     Ok(())

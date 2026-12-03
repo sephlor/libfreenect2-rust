@@ -8,10 +8,9 @@ use std::{fs, io};
 
 use log::{debug, error, info};
 
-use crate::decode;
 use crate::host_memory::HostPool;
 use crate::rgb::JpegPacket;
-use crate::{Error, FrameReceiver, error};
+use crate::{Error, FrameReceiver, decode, error};
 
 /// Plays back recorded color packets as if they came from a [`Kinect`](crate::Kinect).
 ///

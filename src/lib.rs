@@ -20,6 +20,7 @@ mod decode;
 mod error;
 mod host_memory;
 mod kinect;
+mod metrics;
 #[cfg(feature = "cuda")]
 mod nvjpeg;
 mod protocol;
@@ -31,4 +32,5 @@ pub use camera_params::ColorCameraParams;
 pub use decode::{Frame, FrameIntoIter, FrameIter, FrameReceiver, RecvError};
 pub use error::{Error, Result, UsbError};
 pub use kinect::{Kinect, KinectInfo, list_kinects};
+pub use metrics::Metrics;
 pub use replay::Replay;

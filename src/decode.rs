@@ -27,6 +27,8 @@ pub struct Frame {
     exposure: f32,
     gain: f32,
     gamma: f32,
+    decode_start: Instant,
+    decode_end: Instant,
 }
 
 impl Frame {
@@ -71,7 +73,22 @@ impl Frame {
         self.gamma
     }
 
-    pub(crate) fn new(packet: &JpegPacket, width: usize, height: usize, data: Vec<u8>) -> Self {
+    pub fn decode_start(&self) -> Instant {
+        self.decode_start
+    }
+
+    pub fn decode_end(&self) -> Instant {
+        self.decode_end
+    }
+
+    pub(crate) fn new(
+        packet: &JpegPacket,
+        width: usize,
+        height: usize,
+        data: Vec<u8>,
+        decode_start: Instant,
+        decode_end: Instant,
+    ) -> Self {
         Self {
             width,
             height,
@@ -81,6 +98,8 @@ impl Frame {
             exposure: packet.exposure(),
             gain: packet.gain(),
             gamma: packet.gamma(),
+            decode_start,
+            decode_end,
         }
     }
 }
@@ -230,6 +249,8 @@ pub(crate) fn run_gpu(
 
     info!("decoding on the GPU (nvJPEG {major}.{minor}.{patch})");
     for packet in packets {
+        let decode_start = Instant::now();
+
         let jpeg_bytes = packet.jpeg_data();
         let sequence = packet.sequence();
 
@@ -263,7 +284,15 @@ pub(crate) fn run_gpu(
         let mut data = vec![0; size];
         output.copy_to_host(&stream, &mut data)?;
 
-        let frame = Frame::new(&packet, info.width, info.height, data);
+        let decode_end = Instant::now();
+        let frame = Frame::new(
+            &packet,
+            info.width,
+            info.height,
+            data,
+            decode_start,
+            decode_end,
+        );
 
         match frames.try_send(frame) {
             Err(TrySendError::Disconnected(_)) => {
@@ -296,7 +325,7 @@ pub(crate) fn run_cpu(
 
     info!("decoding on the CPU (zune-jpeg)");
     for packet in packets {
-        let start = Instant::now();
+        let decode_start = Instant::now();
         let mut decoder = JpegDecoder::new_with_options(ZCursor::new(packet.jpeg_data()), options);
 
         if let Err(e) = decoder.decode_headers() {
@@ -314,14 +343,17 @@ pub(crate) fn run_cpu(
         debug!(
             "seq {}: decoded in {:.1?}",
             packet.sequence(),
-            start.elapsed()
+            decode_start.elapsed()
         );
 
+        let decode_end = Instant::now();
         let frame = Frame::new(
             &packet,
             usize::from(info.width),
             usize::from(info.height),
             pixels,
+            decode_start,
+            decode_end,
         );
 
         match frames.try_send(frame) {
