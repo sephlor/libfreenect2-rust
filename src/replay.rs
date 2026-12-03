@@ -13,6 +13,11 @@ use crate::host_memory::HostPool;
 use crate::rgb::JpegPacket;
 use crate::{Error, FrameReceiver, error};
 
+/// Plays back recorded color packets as if they came from a [`Kinect`](crate::Kinect).
+///
+/// Reads `packet_<sequence>.jpeg` files from `output/complete_packets/` in
+/// sequence order and sends them through the same decoder as the live camera,
+/// at 30 fps.
 #[derive(Debug)]
 pub struct Replay {
     running: Arc<AtomicBool>,
@@ -28,6 +33,7 @@ impl Default for Replay {
 }
 
 impl Replay {
+    /// Creates a stopped replay. Nothing is read until [`start`](Self::start).
     pub fn new() -> Self {
         Replay {
             running: Arc::new(AtomicBool::new(false)),
@@ -37,6 +43,12 @@ impl Replay {
         }
     }
 
+    /// Starts the replay and returns the receiver for its frames.
+    ///
+    /// The receiver returns [`RecvError::Disconnected`](crate::RecvError::Disconnected)
+    /// after the last recorded frame. Fails with [`Error::AlreadyStreaming`]
+    /// if already started, or with an IO error if the recording directory
+    /// can't be read.
     pub fn start(&mut self) -> error::Result<FrameReceiver> {
         if self.running.load(Ordering::Relaxed) {
             return Err(Error::AlreadyStreaming);
@@ -139,6 +151,8 @@ impl Replay {
         Ok(())
     }
 
+    /// Stops the replay and waits for its threads to finish. Does nothing if
+    /// not started. Also called on drop.
     pub fn stop(&mut self) {
         self.running.store(false, Ordering::Relaxed);
         if let Some(stream) = self.stream_handle.take()
