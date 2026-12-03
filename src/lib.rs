@@ -23,6 +23,7 @@ mod kinect;
 #[cfg(feature = "cuda")]
 mod nvjpeg;
 mod protocol;
+mod replay;
 mod rgb;
 mod usb;
 
@@ -30,4 +31,4 @@ pub use camera_params::ColorCameraParams;
 pub use decode::{Frame, FrameIntoIter, FrameIter, FrameReceiver, RecvError};
 pub use error::{Error, Result, UsbError};
 pub use kinect::{Kinect, KinectInfo, list_kinects};
-pub use usb::Replay;
+pub use replay::Replay;

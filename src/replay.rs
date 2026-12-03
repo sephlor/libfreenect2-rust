@@ -1,14 +1,13 @@
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::mpsc::{self, SyncSender, TrySendError};
+use std::sync::mpsc::{self, SyncSender};
 use std::thread::{self, JoinHandle, sleep};
 use std::time::{Duration, Instant};
 use std::{fs, io};
 
 use log::{debug, error, info};
 
-#[cfg(feature = "cuda")]
 use crate::decode;
 use crate::host_memory::HostPool;
 use crate::rgb::JpegPacket;
@@ -111,8 +110,10 @@ impl Replay {
         packets: SyncSender<JpegPacket>,
         running: Arc<AtomicBool>,
     ) -> error::Result<()> {
-        let mut num_packets = 0;
-        let mut window_start = Instant::now();
+        let target_fps = 30;
+        let period = Duration::from_secs(1) / target_fps;
+        let mut next = Instant::now();
+        info!("replaying at {target_fps} fps");
 
         for (sequence, path) in paths {
             if !running.load(Ordering::Relaxed) {
@@ -123,24 +124,17 @@ impl Replay {
                 break;
             };
 
-            match packets.try_send(packet) {
-                Err(TrySendError::Disconnected(_)) => {
-                    error!("receiver disconnected, stopping");
-                    break;
-                }
-                Err(TrySendError::Full(_)) => debug!("receiver full, dropping packet"),
-                Ok(()) => {}
+            // not dropping packets for replays
+            if packets.send(packet).is_err() {
+                info!("receiver disconnected, stopping");
+                break;
             }
-            sleep(Duration::from_millis(33));
-            num_packets += 1;
 
-            let elapsed = window_start.elapsed();
-            if elapsed >= Duration::from_secs(1) {
-                let packets_per_s = num_packets as f64 / elapsed.as_secs_f64();
-                info!("frame rate: {packets_per_s:.2} fps");
-                num_packets = 0;
-                window_start = Instant::now();
-            };
+            next += period;
+            if let Some(sleep_time) = next.checked_duration_since(Instant::now()) {
+                debug!("sleeping for {sleep_time:?} to maintain {target_fps} fps");
+                sleep(sleep_time)
+            }
         }
         Ok(())
     }
