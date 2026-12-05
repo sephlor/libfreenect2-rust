@@ -5,7 +5,8 @@
 //! `ApplicationHandler` methods on `App` as events arrive.
 use std::error::Error;
 use std::num::NonZeroU32;
-use std::time::Instant;
+use std::thread::sleep;
+use std::time::{Duration, Instant};
 
 use glow::HasContext;
 use glutin::config::{Api, ConfigTemplateBuilder};
@@ -16,7 +17,7 @@ use glutin::context::{
 use glutin::display::{GetGlDisplay, GlDisplay};
 use glutin::surface::{GlSurface, Surface, SwapInterval, WindowSurface};
 use glutin_winit::{DisplayBuilder, GlWindow};
-use libfreenect2_rust::{Frame, FrameReceiver, Metrics, RecvError};
+use libfreenect2_rust::{Frame, RecvError};
 use log::{debug, info, warn};
 use winit::application::ApplicationHandler;
 use winit::dpi::LogicalSize;
@@ -51,11 +52,10 @@ void main() {
 
 const RGB_BYTES_PER_PIXEL: usize = 3;
 
-struct App {
+struct App<F> {
     renderer: Option<Renderer>,
-    frames: FrameReceiver,
+    next_frame: F,
     deadline: Option<Instant>,
-    metrics: Metrics,
 }
 
 struct Renderer {
@@ -306,7 +306,10 @@ unsafe fn create_program(gl: &glow::Context) -> glow::Program {
     }
 }
 
-impl ApplicationHandler for App {
+impl<F> ApplicationHandler for App<F>
+where
+    F: FnMut() -> Result<Frame, RecvError>,
+{
     fn resumed(&mut self, event_loop: &ActiveEventLoop) {
         if self.renderer.is_none() {
             self.renderer = Some(Renderer::new(event_loop));
@@ -328,7 +331,6 @@ impl ApplicationHandler for App {
                     },
                 ..
             } => {
-                self.metrics.print_report();
                 info!("window closed");
                 event_loop.exit();
             }
@@ -341,10 +343,8 @@ impl ApplicationHandler for App {
                     info!("reached deadline, stopping");
                     event_loop.exit();
                 }
-                match self.frames.try_recv() {
+                match (self.next_frame)() {
                     Ok(frame) => {
-                        let decode_duration = frame.decode_end() - frame.decode_start();
-                        self.metrics.decode_times.push(decode_duration);
                         debug!(
                             "seq {}: {}x{}",
                             frame.sequence(),
@@ -354,7 +354,6 @@ impl ApplicationHandler for App {
                         renderer.upload(&frame);
                     }
                     Err(RecvError::Disconnected) => {
-                        self.metrics.print_report();
                         warn!("stream disconnected, stopping");
                         event_loop.exit();
                     }
@@ -370,13 +369,15 @@ impl ApplicationHandler for App {
 }
 
 /// Opens the window and blocks until it's closed. Must run on the main thread.
-pub(crate) fn run(frames: FrameReceiver, deadline: Option<Instant>) -> Result<(), Box<dyn Error>> {
+pub(crate) fn run(
+    next_frame: impl FnMut() -> Result<Frame, RecvError>,
+    deadline: Option<Instant>,
+) -> Result<(), Box<dyn Error>> {
     let event_loop = EventLoop::new()?;
     let mut app = App {
         renderer: None,
-        frames,
+        next_frame,
         deadline,
-        metrics: Metrics::new(),
     };
     event_loop.run_app(&mut app)?;
     Ok(())

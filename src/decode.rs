@@ -73,12 +73,19 @@ impl Frame {
         self.gamma
     }
 
+    /// When the decode thread started decoding this frame's JPEG.
     pub fn decode_start(&self) -> Instant {
         self.decode_start
     }
 
+    /// When decoding finished and the pixels were in host memory.
     pub fn decode_end(&self) -> Instant {
         self.decode_end
+    }
+
+    /// Calculated decode duration for a frame.
+    pub fn decode_duration(&self) -> Duration {
+        self.decode_end - self.decode_start
     }
 
     pub(crate) fn new(

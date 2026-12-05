@@ -6,7 +6,7 @@ use std::process::ExitCode;
 use libfreenect2_rust::Replay;
 use log::error;
 
-use crate::common::render;
+use crate::common::{StageTimes, render};
 
 fn main() -> ExitCode {
     env_logger::Builder::new()
@@ -26,11 +26,19 @@ fn main() -> ExitCode {
 
 fn run() -> Result<(), Box<dyn Error>> {
     let mut replay = Replay::new();
+    let mut times = StageTimes::new();
 
     let frames = replay.start()?;
 
-    let render_result = render::run(frames, None);
+    let next_frame = || {
+        let f = frames.try_recv()?;
+        times.record(&f);
+        Ok(f)
+    };
 
+    let render_result = render::run(next_frame, None);
+
+    times.summary();
     replay.stop();
 
     render_result
