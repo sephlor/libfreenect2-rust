@@ -43,6 +43,7 @@ fn run() -> Result<(), Box<dyn Error>> {
 
     times.summary();
     kinect.stop()?;
+    println!("stats: {}", kinect.stats());
     kinect.close()?;
 
     render_result

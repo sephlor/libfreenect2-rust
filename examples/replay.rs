@@ -40,6 +40,7 @@ fn run() -> Result<(), Box<dyn Error>> {
 
     times.summary();
     replay.stop();
+    println!("stats: {}", replay.stats());
 
     render_result
 }

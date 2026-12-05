@@ -1,3 +1,4 @@
+use std::sync::Arc;
 use std::sync::mpsc::{self, SyncSender};
 use std::thread::{self, JoinHandle, sleep};
 use std::time::Duration;
@@ -7,12 +8,14 @@ use nusb::DeviceInfo;
 
 use crate::camera_params::ColorCameraParams;
 use crate::decode::{self, FrameReceiver};
+use crate::drop_counters::DropStats;
 use crate::error::{self, Error};
 use crate::host_memory::HostPool;
 use crate::protocol::{Command, CommandTransaction, response};
 use crate::rgb::{JpegPacket, RgbStreamParser};
 use crate::usb::bulk_stream::BulkStream;
 use crate::usb::{self, DeviceHandle};
+use crate::{DropCounters, DropPolicy};
 
 /// A connected Kinect that hasn't been opened, from [`list_kinects`].
 #[derive(Debug, Clone)]
@@ -56,12 +59,14 @@ pub struct Kinect {
     decode_thread: Option<JoinHandle<()>>,
     pool: Option<HostPool>,
     color_camera_params: Option<ColorCameraParams>,
+    stats: Arc<DropCounters>,
 }
 
 impl Kinect {
     const STATUS_POLL_ATTEMPTS: u8 = 50;
     const STATUS_REGISTER: u32 = 0x090000;
     const STATUS_POLL_INTERVAL: Duration = Duration::from_millis(100);
+    const DROP_POLICY: DropPolicy = DropPolicy::Drop;
 
     /// Serial number reported by the device.
     pub fn serial(&self) -> &str {
@@ -149,6 +154,7 @@ impl Kinect {
             decode_thread: None,
             pool: None,
             color_camera_params,
+            stats: Arc::new(DropCounters::default()),
         })
     }
 
@@ -162,6 +168,7 @@ impl Kinect {
             State::Streaming => return Err(Error::AlreadyStreaming),
             State::Open => {}
         }
+        self.stats.reset();
 
         let pool = match &self.pool {
             Some(pool) => pool.clone(),
@@ -170,7 +177,6 @@ impl Kinect {
 
         let parser = RgbStreamParser::new(pool);
 
-        // TODO: count drops for packets and frames
         let (packet_tx, packet_rx) = mpsc::sync_channel::<JpegPacket>(1);
         let (frame_tx, frame_rx) = mpsc::sync_channel(1);
         let (ready_tx, ready_rx) = mpsc::sync_channel(1);
@@ -180,13 +186,14 @@ impl Kinect {
         #[cfg(not(feature = "cuda"))]
         let decoder = decode::run_cpu;
 
-        let decode_thread = thread::Builder::new()
-            .name("decode".into())
-            .spawn(move || {
-                if let Err(e) = decoder(packet_rx, frame_tx, ready_tx) {
+        let decode_thread = thread::Builder::new().name("decode".into()).spawn({
+            let drops = self.stats.clone();
+            move || {
+                if let Err(e) = decoder(packet_rx, frame_tx, ready_tx, Self::DROP_POLICY, drops) {
                     error!("decode thread failed: {e}");
                 }
-            })?;
+            }
+        })?;
 
         if ready_rx.recv().is_err() {
             let _ = decode_thread.join();
@@ -195,7 +202,7 @@ impl Kinect {
         self.decode_thread = Some(decode_thread);
 
         // TODO: pass a closure to start_rgb instead?
-        if let Err(start_err) = self.start_rgb(parser, packet_tx) {
+        if let Err(start_err) = self.start_rgb(parser, packet_tx, self.stats.clone()) {
             if let Err(stop_err) = self.stop() {
                 warn!("cleanup after failed start also failed: {stop_err}")
             }
@@ -209,6 +216,7 @@ impl Kinect {
         &mut self,
         parser: RgbStreamParser,
         packets: SyncSender<JpegPacket>,
+        drops: Arc<DropCounters>,
     ) -> error::Result<()> {
         info!("starting");
 
@@ -255,7 +263,8 @@ impl Kinect {
         self.tx.execute(&Command::set_streaming_enabled())?;
         info!("streaming enabled");
 
-        let stream = BulkStream::start(self.usb.control_and_rgb_interface(), parser, packets)?;
+        let stream =
+            BulkStream::start(self.usb.control_and_rgb_interface(), parser, packets, drops)?;
         self.rgb_stream = Some(stream);
 
         Ok(())
@@ -349,6 +358,11 @@ impl Kinect {
         self.state = State::Closed;
         info!("device closed");
         mode_on.and(mode_off).map(|_| ())
+    }
+
+    /// Drop counts for the current stream, or the last one if stopped.
+    pub fn stats(&self) -> DropStats {
+        self.stats.snapshot()
     }
 }
 

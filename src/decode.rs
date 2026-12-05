@@ -1,4 +1,5 @@
 use std::fmt;
+use std::sync::Arc;
 use std::sync::mpsc::{Receiver, RecvTimeoutError, SyncSender, TryRecvError, TrySendError};
 use std::time::{Duration, Instant};
 
@@ -10,12 +11,10 @@ use zune_jpeg::zune_core::bytestream::ZCursor;
 use zune_jpeg::zune_core::colorspace::ColorSpace;
 use zune_jpeg::zune_core::options::DecoderOptions;
 
-use crate::error;
-#[cfg(feature = "cuda")]
-use crate::error::Error;
 #[cfg(feature = "cuda")]
 use crate::nvjpeg::{self, Handle, State};
 use crate::rgb::JpegPacket;
+use crate::{DropCounters, DropPolicy, error};
 
 /// A decoded color image with the camera metadata from its packet.
 pub struct Frame {
@@ -239,6 +238,8 @@ pub(crate) fn run_gpu(
     packets: Receiver<JpegPacket>,
     frames: SyncSender<Frame>,
     ready: SyncSender<()>,
+    policy: DropPolicy,
+    drops: Arc<DropCounters>,
 ) -> error::Result<()> {
     // Retains device 0's primary context, the same one HostPool uses, so the
     // pinned packet buffers are valid here. nvJPEG and the copies share one
@@ -252,7 +253,6 @@ pub(crate) fn run_gpu(
 
     // TODO: replace with a device pool eventually
     let mut output_buffer: Option<DeviceBuffer<u8>> = None;
-    let mut dropped = 0u64;
 
     info!("decoding on the GPU (nvJPEG {major}.{minor}.{patch})");
     for packet in packets {
@@ -280,7 +280,7 @@ pub(crate) fn run_gpu(
         // pinned buffer before the packet drops (and frees it on another stream).
         match state.decode_rgbi(jpeg_bytes, output, &stream) {
             Ok(_) => {}
-            Err(Error::NvJpeg(status)) => {
+            Err(error::Error::NvJpeg(status)) => {
                 warn!("seq {sequence}: decode failed with nvJPEG status {status}");
                 continue;
             }
@@ -301,19 +301,11 @@ pub(crate) fn run_gpu(
             decode_end,
         );
 
-        match frames.try_send(frame) {
-            Err(TrySendError::Disconnected(_)) => {
-                log::error!("receiver disconnected, stopping");
-                break;
-            }
-            Err(TrySendError::Full(_)) => {
-                dropped += 1;
-                debug!("decode: dropped frame ({dropped} total)");
-            }
-            Ok(()) => {}
+        if !send_frame(&frames, frame, policy, &drops) {
+            break;
         }
     }
-    debug!("decode thread done, dropped {dropped} frames");
+    debug!("decode thread done");
     Ok(())
 }
 
@@ -325,9 +317,10 @@ pub(crate) fn run_cpu(
     packets: Receiver<JpegPacket>,
     frames: SyncSender<Frame>,
     ready: SyncSender<()>,
+    policy: DropPolicy,
+    drops: Arc<DropCounters>,
 ) -> error::Result<()> {
     let options = DecoderOptions::default().jpeg_set_out_colorspace(ColorSpace::RGB);
-    let mut dropped = 0u64;
     let _ = ready.send(());
 
     info!("decoding on the CPU (zune-jpeg)");
@@ -363,18 +356,36 @@ pub(crate) fn run_cpu(
             decode_end,
         );
 
-        match frames.try_send(frame) {
-            Ok(()) => {}
-            Err(TrySendError::Full(_)) => {
-                dropped += 1;
-                debug!("decode: dropped frame ({dropped} total)");
-            }
-            Err(TrySendError::Disconnected(_)) => {
-                log::error!("receiver disconnected, stopping");
-                break;
-            }
+        if !send_frame(&frames, frame, policy, &drops) {
+            break;
         }
     }
-    debug!("decode thread done, dropped {dropped} frames");
+    debug!("decode thread done");
     Ok(())
+}
+
+fn send_frame(
+    frames: &SyncSender<Frame>,
+    frame: Frame,
+    policy: DropPolicy,
+    drops: &DropCounters,
+) -> bool {
+    if policy == DropPolicy::Block {
+        if frames.send(frame).is_err() {
+            info!("receiver disconnected, stopping");
+            return false;
+        }
+    } else {
+        match frames.try_send(frame) {
+            Err(TrySendError::Disconnected(_)) => {
+                log::info!("receiver disconnected, stopping");
+                return false;
+            }
+            Err(TrySendError::Full(_)) => {
+                drops.frame_dropped();
+            }
+            Ok(()) => {}
+        }
+    }
+    true
 }

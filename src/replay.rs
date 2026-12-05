@@ -8,9 +8,10 @@ use std::{fs, io};
 
 use log::{debug, error, info};
 
+use crate::drop_counters::DropStats;
 use crate::host_memory::HostPool;
 use crate::rgb::JpegPacket;
-use crate::{Error, FrameReceiver, decode, error};
+use crate::{DropCounters, DropPolicy, Error, FrameReceiver, decode, error};
 
 /// Plays back recorded color packets as if they came from a [`Kinect`](crate::Kinect).
 ///
@@ -23,6 +24,7 @@ pub struct Replay {
     pool: Option<HostPool>,
     decode_thread: Option<JoinHandle<()>>,
     stream_handle: Option<JoinHandle<()>>,
+    stats: Arc<DropCounters>,
 }
 
 impl Default for Replay {
@@ -32,6 +34,10 @@ impl Default for Replay {
 }
 
 impl Replay {
+    // TODO: replay doesn't drop by design, so refactor the Arc out of
+    // the decode fns or make it a more generic counter of failures.
+    const DROP_POLICY: DropPolicy = DropPolicy::Block;
+
     /// Creates a stopped replay. Nothing is read until [`start`](Self::start).
     pub fn new() -> Self {
         Replay {
@@ -39,6 +45,7 @@ impl Replay {
             pool: None,
             decode_thread: None,
             stream_handle: None,
+            stats: Arc::new(DropCounters::default()),
         }
     }
 
@@ -52,13 +59,13 @@ impl Replay {
         if self.running.load(Ordering::Relaxed) {
             return Err(Error::AlreadyStreaming);
         }
+        self.stats.reset();
 
         let pool = match &self.pool {
             Some(pool) => pool.clone(),
             None => self.pool.insert(HostPool::new()?).clone(),
         };
 
-        // TODO: count drops for packets and frames
         let (packet_tx, packet_rx) = mpsc::sync_channel::<JpegPacket>(1);
         let (frame_tx, frame_rx) = mpsc::sync_channel(1);
         let (ready_tx, ready_rx) = mpsc::sync_channel(1);
@@ -68,13 +75,14 @@ impl Replay {
         #[cfg(not(feature = "cuda"))]
         let decoder = decode::run_cpu;
 
-        let decode_thread = thread::Builder::new()
-            .name("decode".into())
-            .spawn(move || {
-                if let Err(e) = decoder(packet_rx, frame_tx, ready_tx) {
+        let decode_thread = thread::Builder::new().name("decode".into()).spawn({
+            let drops = self.stats.clone();
+            move || {
+                if let Err(e) = decoder(packet_rx, frame_tx, ready_tx, Self::DROP_POLICY, drops) {
                     error!("decode thread failed: {e}");
                 }
-            })?;
+            }
+        })?;
 
         if ready_rx.recv().is_err() {
             let _ = decode_thread.join();
@@ -164,6 +172,12 @@ impl Replay {
         {
             error!("decode thread panicked");
         }
+    }
+
+    /// Drop counts for the current replay, or the last one if stopped.
+    /// Always zero, because a replay blocks instead of dropping.
+    pub fn stats(&self) -> DropStats {
+        self.stats.snapshot()
     }
 }
 

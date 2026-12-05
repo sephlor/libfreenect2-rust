@@ -5,8 +5,7 @@
 //! `ApplicationHandler` methods on `App` as events arrive.
 use std::error::Error;
 use std::num::NonZeroU32;
-use std::thread::sleep;
-use std::time::{Duration, Instant};
+use std::time::Instant;
 
 use glow::HasContext;
 use glutin::config::{Api, ConfigTemplateBuilder};
