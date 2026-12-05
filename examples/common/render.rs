@@ -5,6 +5,7 @@
 //! `ApplicationHandler` methods on `App` as events arrive.
 use std::error::Error;
 use std::num::NonZeroU32;
+use std::time::Instant;
 
 use glow::HasContext;
 use glutin::config::{Api, ConfigTemplateBuilder};
@@ -15,7 +16,7 @@ use glutin::context::{
 use glutin::display::{GetGlDisplay, GlDisplay};
 use glutin::surface::{GlSurface, Surface, SwapInterval, WindowSurface};
 use glutin_winit::{DisplayBuilder, GlWindow};
-use libfreenect2_rust::{Frame, FrameReceiver, RecvError};
+use libfreenect2_rust::{Frame, RecvError};
 use log::{debug, info, warn};
 use winit::application::ApplicationHandler;
 use winit::dpi::LogicalSize;
@@ -50,9 +51,10 @@ void main() {
 
 const RGB_BYTES_PER_PIXEL: usize = 3;
 
-struct App {
+struct App<F> {
     renderer: Option<Renderer>,
-    frames: FrameReceiver,
+    next_frame: F,
+    deadline: Option<Instant>,
 }
 
 struct Renderer {
@@ -303,7 +305,10 @@ unsafe fn create_program(gl: &glow::Context) -> glow::Program {
     }
 }
 
-impl ApplicationHandler for App {
+impl<F> ApplicationHandler for App<F>
+where
+    F: FnMut() -> Result<Frame, RecvError>,
+{
     fn resumed(&mut self, event_loop: &ActiveEventLoop) {
         if self.renderer.is_none() {
             self.renderer = Some(Renderer::new(event_loop));
@@ -332,7 +337,12 @@ impl ApplicationHandler for App {
             WindowEvent::RedrawRequested => {
                 // Take a new frame if one is waiting, without blocking.
                 // Otherwise the last uploaded image is drawn again.
-                match self.frames.try_recv() {
+
+                if self.deadline.is_some_and(|d| Instant::now() > d) {
+                    info!("reached deadline, stopping");
+                    event_loop.exit();
+                }
+                match (self.next_frame)() {
                     Ok(frame) => {
                         debug!(
                             "seq {}: {}x{}",
@@ -358,11 +368,17 @@ impl ApplicationHandler for App {
 }
 
 /// Opens the window and blocks until it's closed. Must run on the main thread.
-pub(crate) fn run(frames: FrameReceiver) -> Result<(), Box<dyn Error>> {
+///
+/// `next_frame` is called on each redraw and must not block.
+pub(crate) fn run(
+    next_frame: impl FnMut() -> Result<Frame, RecvError>,
+    deadline: Option<Instant>,
+) -> Result<(), Box<dyn Error>> {
     let event_loop = EventLoop::new()?;
     let mut app = App {
         renderer: None,
-        frames,
+        next_frame,
+        deadline,
     };
     event_loop.run_app(&mut app)?;
     Ok(())

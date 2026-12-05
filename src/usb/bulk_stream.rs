@@ -1,3 +1,4 @@
+use std::fmt::Debug;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{SyncSender, TrySendError};
@@ -8,9 +9,9 @@ use log::{debug, error, info, warn};
 use nusb::transfer::{Bulk, In, TransferError};
 use nusb::{Endpoint, Interface};
 
-use crate::error;
 use crate::rgb::{JpegPacket, RgbStreamParser};
 use crate::usb::TIMEOUT;
+use crate::{DropCounters, error};
 
 #[derive(Debug)]
 pub(crate) struct BulkStream {
@@ -28,6 +29,7 @@ impl BulkStream {
         interface: &Interface,
         parser: RgbStreamParser,
         packets: SyncSender<JpegPacket>,
+        drops: Arc<DropCounters>,
     ) -> error::Result<Self> {
         let mut endpoint = interface.endpoint::<Bulk, In>(Self::EP_IN)?;
 
@@ -40,7 +42,7 @@ impl BulkStream {
 
         let handle = thread::Builder::new().name("usb".into()).spawn({
             let running = running.clone();
-            move || run(endpoint, parser, running, packets)
+            move || run(endpoint, parser, running, packets, drops)
         })?;
 
         Ok(Self {
@@ -75,6 +77,7 @@ fn run(
     mut parser: RgbStreamParser,
     running: Arc<AtomicBool>,
     packets: SyncSender<JpegPacket>,
+    drops: Arc<DropCounters>,
 ) {
     let mut bytes = 0;
     let mut window_start = Instant::now();
@@ -88,12 +91,22 @@ fn run(
         match completion.status {
             Ok(()) => {
                 if let Some(packet) = parser.parse_packets(&completion.buffer) {
+                    /* write output here, comment out when not in use
+                    // maybe save timestamp also
+                    let _ = write(
+                        format!("output/complete_packets/packet_{}.jpeg", packet.sequence()),
+                        packet.jpeg_data(),
+                    );
+                    // */
                     match packets.try_send(packet) {
                         Err(TrySendError::Disconnected(_)) => {
                             error!("receiver disconnected, stopping");
                             break;
                         }
-                        Err(TrySendError::Full(_)) => debug!("receiver full, dropping packet"),
+                        Err(TrySendError::Full(_)) => {
+                            drops.packet_dropped();
+                            debug!("receiver full, dropping packet")
+                        }
                         Ok(()) => {}
                     }
                 }

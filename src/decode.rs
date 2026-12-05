@@ -1,4 +1,5 @@
 use std::fmt;
+use std::sync::Arc;
 use std::sync::mpsc::{Receiver, RecvTimeoutError, SyncSender, TryRecvError, TrySendError};
 use std::time::{Duration, Instant};
 
@@ -10,12 +11,10 @@ use zune_jpeg::zune_core::bytestream::ZCursor;
 use zune_jpeg::zune_core::colorspace::ColorSpace;
 use zune_jpeg::zune_core::options::DecoderOptions;
 
-use crate::error;
-#[cfg(feature = "cuda")]
-use crate::error::Error;
 #[cfg(feature = "cuda")]
 use crate::nvjpeg::{self, Handle, State};
 use crate::rgb::JpegPacket;
+use crate::{DropCounters, DropPolicy, error};
 
 /// A decoded color image with the camera metadata from its packet.
 pub struct Frame {
@@ -27,6 +26,8 @@ pub struct Frame {
     exposure: f32,
     gain: f32,
     gamma: f32,
+    decode_start: Instant,
+    decode_end: Instant,
 }
 
 impl Frame {
@@ -43,6 +44,11 @@ impl Frame {
     /// Pixels as packed RGB, 3 bytes per pixel, rows top to bottom.
     pub fn data(&self) -> &[u8] {
         &self.data
+    }
+
+    /// Mutable access to the pixels, in the same layout as [`data`](Self::data).
+    pub fn data_mut(&mut self) -> &mut [u8] {
+        &mut self.data
     }
 
     /// Packet sequence number from the device.
@@ -71,7 +77,29 @@ impl Frame {
         self.gamma
     }
 
-    pub(crate) fn new(packet: &JpegPacket, width: usize, height: usize, data: Vec<u8>) -> Self {
+    /// When the decode thread started decoding this frame's JPEG.
+    pub fn decode_start(&self) -> Instant {
+        self.decode_start
+    }
+
+    /// When decoding finished and the pixels were in host memory.
+    pub fn decode_end(&self) -> Instant {
+        self.decode_end
+    }
+
+    /// Calculated decode duration for a frame.
+    pub fn decode_duration(&self) -> Duration {
+        self.decode_end - self.decode_start
+    }
+
+    pub(crate) fn new(
+        packet: &JpegPacket,
+        width: usize,
+        height: usize,
+        data: Vec<u8>,
+        decode_start: Instant,
+        decode_end: Instant,
+    ) -> Self {
         Self {
             width,
             height,
@@ -81,6 +109,8 @@ impl Frame {
             exposure: packet.exposure(),
             gain: packet.gain(),
             gamma: packet.gamma(),
+            decode_start,
+            decode_end,
         }
     }
 }
@@ -213,6 +243,8 @@ pub(crate) fn run_gpu(
     packets: Receiver<JpegPacket>,
     frames: SyncSender<Frame>,
     ready: SyncSender<()>,
+    policy: DropPolicy,
+    drops: Arc<DropCounters>,
 ) -> error::Result<()> {
     // Retains device 0's primary context, the same one HostPool uses, so the
     // pinned packet buffers are valid here. nvJPEG and the copies share one
@@ -226,10 +258,11 @@ pub(crate) fn run_gpu(
 
     // TODO: replace with a device pool eventually
     let mut output_buffer: Option<DeviceBuffer<u8>> = None;
-    let mut dropped = 0u64;
 
     info!("decoding on the GPU (nvJPEG {major}.{minor}.{patch})");
     for packet in packets {
+        let decode_start = Instant::now();
+
         let jpeg_bytes = packet.jpeg_data();
         let sequence = packet.sequence();
 
@@ -252,7 +285,7 @@ pub(crate) fn run_gpu(
         // pinned buffer before the packet drops (and frees it on another stream).
         match state.decode_rgbi(jpeg_bytes, output, &stream) {
             Ok(_) => {}
-            Err(Error::NvJpeg(status)) => {
+            Err(error::Error::NvJpeg(status)) => {
                 warn!("seq {sequence}: decode failed with nvJPEG status {status}");
                 continue;
             }
@@ -263,21 +296,21 @@ pub(crate) fn run_gpu(
         let mut data = vec![0; size];
         output.copy_to_host(&stream, &mut data)?;
 
-        let frame = Frame::new(&packet, info.width, info.height, data);
+        let decode_end = Instant::now();
+        let frame = Frame::new(
+            &packet,
+            info.width,
+            info.height,
+            data,
+            decode_start,
+            decode_end,
+        );
 
-        match frames.try_send(frame) {
-            Err(TrySendError::Disconnected(_)) => {
-                log::error!("receiver disconnected, stopping");
-                break;
-            }
-            Err(TrySendError::Full(_)) => {
-                dropped += 1;
-                debug!("decode: dropped frame ({dropped} total)");
-            }
-            Ok(()) => {}
+        if !send_frame(&frames, frame, policy, &drops) {
+            break;
         }
     }
-    debug!("decode thread done, dropped {dropped} frames");
+    debug!("decode thread done");
     Ok(())
 }
 
@@ -289,14 +322,15 @@ pub(crate) fn run_cpu(
     packets: Receiver<JpegPacket>,
     frames: SyncSender<Frame>,
     ready: SyncSender<()>,
+    policy: DropPolicy,
+    drops: Arc<DropCounters>,
 ) -> error::Result<()> {
     let options = DecoderOptions::default().jpeg_set_out_colorspace(ColorSpace::RGB);
-    let mut dropped = 0u64;
     let _ = ready.send(());
 
     info!("decoding on the CPU (zune-jpeg)");
     for packet in packets {
-        let start = Instant::now();
+        let decode_start = Instant::now();
         let mut decoder = JpegDecoder::new_with_options(ZCursor::new(packet.jpeg_data()), options);
 
         if let Err(e) = decoder.decode_headers() {
@@ -314,28 +348,49 @@ pub(crate) fn run_cpu(
         debug!(
             "seq {}: decoded in {:.1?}",
             packet.sequence(),
-            start.elapsed()
+            decode_start.elapsed()
         );
 
+        let decode_end = Instant::now();
         let frame = Frame::new(
             &packet,
             usize::from(info.width),
             usize::from(info.height),
             pixels,
+            decode_start,
+            decode_end,
         );
 
-        match frames.try_send(frame) {
-            Ok(()) => {}
-            Err(TrySendError::Full(_)) => {
-                dropped += 1;
-                debug!("decode: dropped frame ({dropped} total)");
-            }
-            Err(TrySendError::Disconnected(_)) => {
-                log::error!("receiver disconnected, stopping");
-                break;
-            }
+        if !send_frame(&frames, frame, policy, &drops) {
+            break;
         }
     }
-    debug!("decode thread done, dropped {dropped} frames");
+    debug!("decode thread done");
     Ok(())
+}
+
+fn send_frame(
+    frames: &SyncSender<Frame>,
+    frame: Frame,
+    policy: DropPolicy,
+    drops: &DropCounters,
+) -> bool {
+    if policy == DropPolicy::Block {
+        if frames.send(frame).is_err() {
+            info!("receiver disconnected, stopping");
+            return false;
+        }
+    } else {
+        match frames.try_send(frame) {
+            Err(TrySendError::Disconnected(_)) => {
+                log::info!("receiver disconnected, stopping");
+                return false;
+            }
+            Err(TrySendError::Full(_)) => {
+                drops.frame_dropped();
+            }
+            Ok(()) => {}
+        }
+    }
+    true
 }

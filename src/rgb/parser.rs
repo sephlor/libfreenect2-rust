@@ -77,6 +77,28 @@ impl JpegPacket {
     pub(crate) fn gamma(&self) -> f32 {
         self.gamma
     }
+
+    pub(crate) fn from_jpeg(pool: &HostPool, sequence: u32, data: &[u8]) -> Option<Self> {
+        let mut jpeg_data = match pool.alloc(data.len()) {
+            Ok(buffer) => buffer,
+            Err(e) => {
+                error!("buffer failed: {e}");
+                return None;
+            }
+        };
+
+        let _ = jpeg_data.extend_from_slice(data);
+
+        Some(JpegPacket {
+            sequence,
+            timestamp: 0,
+            jpeg_data,
+            jpeg_data_length: data.len(),
+            exposure: 0.0,
+            gain: 0.0,
+            gamma: 0.0,
+        })
+    }
 }
 
 impl RgbStreamParser {
