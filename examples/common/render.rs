@@ -368,6 +368,8 @@ where
 }
 
 /// Opens the window and blocks until it's closed. Must run on the main thread.
+///
+/// `next_frame` is called on each redraw and must not block.
 pub(crate) fn run(
     next_frame: impl FnMut() -> Result<Frame, RecvError>,
     deadline: Option<Instant>,

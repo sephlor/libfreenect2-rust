@@ -46,6 +46,11 @@ impl Frame {
         &self.data
     }
 
+    /// Mutable access to the pixels, in the same layout as [`data`](Self::data).
+    pub fn data_mut(&mut self) -> &mut [u8] {
+        &mut self.data
+    }
+
     /// Packet sequence number from the device.
     pub fn sequence(&self) -> u32 {
         self.sequence
