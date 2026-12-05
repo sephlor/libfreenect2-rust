@@ -48,7 +48,7 @@ jobs:
         run: |
           apt-get update
           DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
-            build-essential ca-certificates curl git libclang-dev pkg-config
+            build-essential ca-certificates curl git libclang-dev libssl-dev pkg-config
 
       - name: Install Rust
         run: |
