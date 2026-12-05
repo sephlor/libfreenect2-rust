@@ -3,6 +3,7 @@ mod common;
 use std::error::Error;
 use std::process::ExitCode;
 use std::sync::mpsc::TryRecvError;
+use std::time::{Duration, Instant};
 
 use common::render;
 use image::EncodableLayout;
@@ -46,39 +47,45 @@ fn run() -> Result<(), Box<dyn Error>> {
 
     info!("inference on: {}", model.execution_provider());
 
-    let (results_tx, results_rx) = std::sync::mpsc::sync_channel::<Frame>(1);
+    let (results_tx, results_rx) = std::sync::mpsc::sync_channel::<(Frame, Duration)>(1);
 
-    let inference = std::thread::spawn(move || {
-        for mut frame in frames {
-            // Convert to DynamicImage
-            let rgb = image::RgbImage::from_raw(
-                frame.width() as u32,
-                frame.height() as u32,
-                frame.data().to_vec(),
-            )
-            .unwrap();
-            let dynimg = image::DynamicImage::ImageRgb8(rgb);
+    let inference = std::thread::spawn({
+        move || {
+            for mut frame in frames {
+                let inference_start = Instant::now();
+                // Convert to DynamicImage
+                let rgb = image::RgbImage::from_raw(
+                    frame.width() as u32,
+                    frame.height() as u32,
+                    frame.data().to_vec(),
+                )
+                .unwrap();
+                let dynimg = image::DynamicImage::ImageRgb8(rgb);
 
-            // Run inference
-            let results = model.predict_image(&dynimg, "".to_string()).unwrap();
+                // Run inference
+                let results = model.predict_image(&dynimg, "".to_string()).unwrap();
 
-            // add keypoints to the image
-            let options = AnnotateOptions {
-                top_k: 5,
-                show_boxes: false,
-                ..AnnotateOptions::default()
-            };
-            let result = ultralytics_inference::annotate::annotate_image_with_options(
-                &dynimg,
-                &results[0],
-                &options,
-            );
-            let annotated = result.into_rgb8().into_raw();
-            frame.data_mut().copy_from_slice(annotated.as_bytes());
+                // add keypoints to the image
+                let options = AnnotateOptions {
+                    top_k: 5,
+                    show_boxes: false,
+                    ..AnnotateOptions::default()
+                };
+                let result = ultralytics_inference::annotate::annotate_image_with_options(
+                    &dynimg,
+                    &results[0],
+                    &options,
+                );
+                let annotated = result.into_rgb8().into_raw();
+                frame.data_mut().copy_from_slice(annotated.as_bytes());
 
-            // send on final images to render
-            if results_tx.send(frame).is_err() {
-                break;
+                // TODO: actually includes drawing also
+                let inference_time = inference_start.elapsed();
+
+                // send on final images to render
+                if results_tx.send((frame, inference_time)).is_err() {
+                    break;
+                }
             }
         }
     });
@@ -86,11 +93,13 @@ fn run() -> Result<(), Box<dyn Error>> {
     let next_frame = {
         let times = &mut times;
         move || {
-            let f = results_rx.try_recv().map_err(|e| match e {
+            let (f, infernce_time) = results_rx.try_recv().map_err(|e| match e {
                 TryRecvError::Empty => RecvError::Empty,
                 TryRecvError::Disconnected => RecvError::Disconnected,
             })?;
+            // TODO: merge these
             times.record(&f);
+            times.record_inference(infernce_time);
             Ok(f)
         }
     };
