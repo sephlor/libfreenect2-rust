@@ -8,7 +8,6 @@ use log::{debug, error, info, warn};
 use nusb::DeviceInfo;
 
 use crate::camera_params::ColorCameraParams;
-use crate::decode::{self, FrameReceiver};
 use crate::drop_counters::DropStats;
 use crate::error::{self, Error};
 use crate::host_memory::HostPool;
@@ -16,7 +15,7 @@ use crate::protocol::{Command, CommandTransaction, response};
 use crate::rgb::{JpegPacket, RgbStreamParser};
 use crate::usb::bulk_stream::BulkStream;
 use crate::usb::{self, DeviceHandle};
-use crate::{DropCounters, DropPolicy};
+use crate::{DropCounters, DropPolicy, FrameReceiver, decode};
 
 /// A connected Kinect that hasn't been opened, from [`list_kinects`].
 #[derive(Debug, Clone)]
