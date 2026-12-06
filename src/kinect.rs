@@ -1,4 +1,5 @@
 use std::sync::Arc;
+use std::sync::atomic::AtomicBool;
 use std::sync::mpsc::{self, SyncSender};
 use std::thread::{self, JoinHandle, sleep};
 use std::time::Duration;
@@ -189,7 +190,14 @@ impl Kinect {
         let decode_thread = thread::Builder::new().name("decode".into()).spawn({
             let drops = self.stats.clone();
             move || {
-                if let Err(e) = decoder(packet_rx, frame_tx, ready_tx, Self::DROP_POLICY, drops) {
+                if let Err(e) = decoder(
+                    packet_rx,
+                    frame_tx,
+                    ready_tx,
+                    Self::DROP_POLICY,
+                    drops,
+                    Arc::new(AtomicBool::new(true)),
+                ) {
                     error!("decode thread failed: {e}");
                 }
             }

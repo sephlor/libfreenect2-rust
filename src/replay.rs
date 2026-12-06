@@ -61,6 +61,8 @@ impl Replay {
         }
         self.stats.reset();
 
+        self.running.store(true, Ordering::Relaxed);
+
         let pool = match &self.pool {
             Some(pool) => pool.clone(),
             None => self.pool.insert(HostPool::new()?).clone(),
@@ -77,8 +79,16 @@ impl Replay {
 
         let decode_thread = thread::Builder::new().name("decode".into()).spawn({
             let drops = self.stats.clone();
+            let running = self.running.clone();
             move || {
-                if let Err(e) = decoder(packet_rx, frame_tx, ready_tx, Self::DROP_POLICY, drops) {
+                if let Err(e) = decoder(
+                    packet_rx,
+                    frame_tx,
+                    ready_tx,
+                    Self::DROP_POLICY,
+                    drops,
+                    running,
+                ) {
                     error!("decode thread failed: {e}");
                 }
             }
@@ -109,16 +119,14 @@ impl Replay {
         // works without zero padding in the file name
         paths.sort_by_key(|(seq, _)| *seq);
 
-        self.running.store(true, Ordering::Relaxed);
-        let running = self.running.clone();
-
-        self.stream_handle = Some(thread::Builder::new().name("replay".into()).spawn(
+        self.stream_handle = Some(thread::Builder::new().name("replay".into()).spawn({
+            let running = self.running.clone();
             move || {
                 if let Err(e) = Replay::run(pool, paths, packet_tx, running) {
                     error!("replay thread failed: {e}");
                 }
-            },
-        )?);
+            }
+        })?);
 
         Ok(FrameReceiver::new(frame_rx))
     }

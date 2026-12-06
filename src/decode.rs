@@ -1,7 +1,10 @@
-use std::fmt;
 use std::sync::Arc;
+#[cfg(feature = "cuda")]
+use std::sync::atomic::AtomicBool;
+use std::sync::atomic::Ordering;
 use std::sync::mpsc::{Receiver, RecvTimeoutError, SyncSender, TryRecvError, TrySendError};
 use std::time::{Duration, Instant};
+use std::{fmt, thread};
 
 #[cfg(feature = "cuda")]
 use cuda_core::{Context, DeviceBuffer};
@@ -245,6 +248,7 @@ pub(crate) fn run_gpu(
     ready: SyncSender<()>,
     policy: DropPolicy,
     drops: Arc<DropCounters>,
+    running: Arc<AtomicBool>,
 ) -> error::Result<()> {
     // Retains device 0's primary context, the same one HostPool uses, so the
     // pinned packet buffers are valid here. nvJPEG and the copies share one
@@ -306,7 +310,7 @@ pub(crate) fn run_gpu(
             decode_end,
         );
 
-        if !send_frame(&frames, frame, policy, &drops) {
+        if !send_frame(&frames, frame, policy, &drops, &running) {
             break;
         }
     }
@@ -324,6 +328,7 @@ pub(crate) fn run_cpu(
     ready: SyncSender<()>,
     policy: DropPolicy,
     drops: Arc<DropCounters>,
+    running: Arc<AtomicBool>,
 ) -> error::Result<()> {
     let options = DecoderOptions::default().jpeg_set_out_colorspace(ColorSpace::RGB);
     let _ = ready.send(());
@@ -361,7 +366,7 @@ pub(crate) fn run_cpu(
             decode_end,
         );
 
-        if !send_frame(&frames, frame, policy, &drops) {
+        if !send_frame(&frames, frame, policy, &drops, &running) {
             break;
         }
     }
@@ -374,23 +379,27 @@ fn send_frame(
     frame: Frame,
     policy: DropPolicy,
     drops: &DropCounters,
+    running: &AtomicBool,
 ) -> bool {
-    if policy == DropPolicy::Block {
-        if frames.send(frame).is_err() {
-            info!("receiver disconnected, stopping");
-            return false;
-        }
-    } else {
+    let mut frame = frame;
+    loop {
         match frames.try_send(frame) {
+            Ok(()) => return true,
             Err(TrySendError::Disconnected(_)) => {
                 log::info!("receiver disconnected, stopping");
                 return false;
             }
-            Err(TrySendError::Full(_)) => {
-                drops.frame_dropped();
+            Err(TrySendError::Full(f)) => {
+                if policy == DropPolicy::Drop {
+                    drops.frame_dropped();
+                    return true;
+                }
+                if !running.load(Ordering::Relaxed) {
+                    return false;
+                }
+                frame = f;
+                thread::sleep(Duration::from_millis(1));
             }
-            Ok(()) => {}
         }
     }
-    true
 }
