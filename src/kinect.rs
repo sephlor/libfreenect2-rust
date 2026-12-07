@@ -53,7 +53,7 @@ pub struct Kinect {
     state: State,
     serial: String,
     firmware: Option<String>,
-    rgb_stream: Option<BulkStream>,
+    color_source: Option<BulkStream>,
     color_pipeline: Option<ColorPipeline>,
     pool: Option<HostPool>,
     color_camera_params: Option<ColorCameraParams>,
@@ -148,7 +148,7 @@ impl Kinect {
             state: State::Open,
             serial,
             firmware,
-            rgb_stream: None,
+            color_source: None,
             color_pipeline: None,
             pool: None,
             color_camera_params,
@@ -195,6 +195,15 @@ impl Kinect {
         packets: SyncSender<JpegPacket>,
         drops: Arc<DropCounters>,
     ) -> error::Result<()> {
+        self.start_protocol()?;
+
+        let stream = BulkStream::start(self.usb.control_and_rgb_interface(), pool, packets, drops)?;
+        self.color_source = Some(stream);
+
+        Ok(())
+    }
+
+    fn start_protocol(&mut self) -> error::Result<()> {
         info!("starting");
 
         // means teardown required
@@ -240,9 +249,6 @@ impl Kinect {
         self.tx.execute(&Command::set_streaming_enabled())?;
         info!("streaming enabled");
 
-        let stream = BulkStream::start(self.usb.control_and_rgb_interface(), pool, packets, drops)?;
-        self.rgb_stream = Some(stream);
-
         Ok(())
     }
 
@@ -253,7 +259,7 @@ impl Kinect {
         if self.state == State::Streaming {
             info!("stopping stream");
 
-            if let Some(stream) = self.rgb_stream.take() {
+            if let Some(stream) = self.color_source.take() {
                 stream.stop();
             }
             if let Some(color_pipeline) = self.color_pipeline.take() {

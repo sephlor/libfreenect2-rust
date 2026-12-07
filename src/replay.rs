@@ -21,7 +21,7 @@ use crate::{DropPolicy, DropStats, Error, FrameReceiver, error};
 pub struct Replay {
     pool: Option<HostPool>,
     color_pipeline: Option<ColorPipeline>,
-    stream_handle: Option<JoinHandle<()>>,
+    color_source: Option<JoinHandle<()>>,
     last_stats: DropStats,
 }
 
@@ -41,7 +41,7 @@ impl Replay {
         Replay {
             pool: None,
             color_pipeline: None,
-            stream_handle: None,
+            color_source: None,
             last_stats: DropStats::default(),
         }
     }
@@ -87,9 +87,9 @@ impl Replay {
         // works without zero padding in the file name
         paths.sort_by_key(|(seq, _)| *seq);
 
-        self.stream_handle = Some(thread::Builder::new().name("replay".into()).spawn({
+        self.color_source = Some(thread::Builder::new().name("replay".into()).spawn({
             move || {
-                if let Err(e) = Replay::run(pool, paths, packet_tx, running) {
+                if let Err(e) = Replay::run(paths, pool, packet_tx, running) {
                     error!("replay thread failed: {e}");
                 }
             }
@@ -99,8 +99,8 @@ impl Replay {
     }
 
     fn run(
-        pool: HostPool,
         paths: Vec<(u32, PathBuf)>,
+        pool: HostPool,
         packets: SyncSender<JpegPacket>,
         running: Arc<AtomicBool>,
     ) -> error::Result<()> {
@@ -139,7 +139,7 @@ impl Replay {
         if let Some(color_pipeline) = self.color_pipeline.take() {
             self.last_stats = color_pipeline.stop();
         }
-        if let Some(stream) = self.stream_handle.take()
+        if let Some(stream) = self.color_source.take()
             && stream.join().is_err()
         {
             error!("stream thread panicked")
