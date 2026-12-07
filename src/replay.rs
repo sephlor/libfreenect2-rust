@@ -1,7 +1,7 @@
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::mpsc::{self, SyncSender};
+use std::sync::mpsc::SyncSender;
 use std::thread::{self, JoinHandle, sleep};
 use std::time::{Duration, Instant};
 use std::{fs, io};
@@ -10,8 +10,8 @@ use log::{debug, error, info};
 
 use crate::drop_counters::DropStats;
 use crate::host_memory::HostPool;
-use crate::rgb::JpegPacket;
-use crate::{DropCounters, DropPolicy, Error, FrameReceiver, decode, error};
+use crate::rgb::{ColorPipeline, JpegPacket};
+use crate::{DropCounters, DropPolicy, Error, FrameReceiver, error};
 
 /// Plays back recorded color packets as if they came from a [`Kinect`](crate::Kinect).
 ///
@@ -22,7 +22,7 @@ use crate::{DropCounters, DropPolicy, Error, FrameReceiver, decode, error};
 pub struct Replay {
     running: Arc<AtomicBool>,
     pool: Option<HostPool>,
-    decode_thread: Option<JoinHandle<()>>,
+    color_pipeline: Option<ColorPipeline>,
     stream_handle: Option<JoinHandle<()>>,
     stats: Arc<DropCounters>,
 }
@@ -43,7 +43,7 @@ impl Replay {
         Replay {
             running: Arc::new(AtomicBool::new(false)),
             pool: None,
-            decode_thread: None,
+            color_pipeline: None,
             stream_handle: None,
             stats: Arc::new(DropCounters::default()),
         }
@@ -68,37 +68,10 @@ impl Replay {
             None => self.pool.insert(HostPool::new()?).clone(),
         };
 
-        let (packet_tx, packet_rx) = mpsc::sync_channel::<JpegPacket>(1);
-        let (frame_tx, frame_rx) = mpsc::sync_channel(1);
-        let (ready_tx, ready_rx) = mpsc::sync_channel(1);
+        let (color_pipeline, packet_tx, frames) =
+            ColorPipeline::start(Self::DROP_POLICY, self.stats.clone(), self.running.clone())?;
 
-        #[cfg(feature = "cuda")]
-        let decoder = decode::run_gpu;
-        #[cfg(not(feature = "cuda"))]
-        let decoder = decode::run_cpu;
-
-        let decode_thread = thread::Builder::new().name("decode".into()).spawn({
-            let drops = self.stats.clone();
-            let running = self.running.clone();
-            move || {
-                if let Err(e) = decoder(
-                    packet_rx,
-                    frame_tx,
-                    ready_tx,
-                    Self::DROP_POLICY,
-                    drops,
-                    running,
-                ) {
-                    error!("decode thread failed: {e}");
-                }
-            }
-        })?;
-
-        if ready_rx.recv().is_err() {
-            let _ = decode_thread.join();
-            return Err(Error::DecoderSetup);
-        }
-        self.decode_thread = Some(decode_thread);
+        self.color_pipeline = Some(color_pipeline);
 
         let entries = fs::read_dir("output/complete_packets/")?
             .map(|res| res.map(|f| f.path()))
@@ -128,7 +101,7 @@ impl Replay {
             }
         })?);
 
-        Ok(FrameReceiver::new(frame_rx))
+        Ok(frames)
     }
 
     fn run(
@@ -168,18 +141,17 @@ impl Replay {
 
     /// Stops the replay and waits for its threads to finish. Does nothing if
     /// not started. Also called on drop.
-    pub fn stop(&mut self) {
+    pub fn stop(&mut self) -> error::Result<()> {
         self.running.store(false, Ordering::Relaxed);
         if let Some(stream) = self.stream_handle.take()
             && stream.join().is_err()
         {
             error!("stream thread panicked")
         }
-        if let Some(decode_thread) = self.decode_thread.take()
-            && decode_thread.join().is_err()
-        {
-            error!("decode thread panicked");
+        if let Some(color_pipeline) = self.color_pipeline.take() {
+            color_pipeline.stop();
         }
+        Ok(())
     }
 
     /// Drop counts for the current replay, or the last one if stopped.
@@ -192,6 +164,8 @@ impl Replay {
 impl Drop for Replay {
     fn drop(&mut self) {
         debug!("dropping Replay");
-        self.stop()
+        if let Err(e) = self.stop() {
+            error!("stopping replay failed: {e}");
+        }
     }
 }

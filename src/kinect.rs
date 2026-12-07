@@ -1,7 +1,7 @@
 use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
-use std::sync::mpsc::{self, SyncSender};
-use std::thread::{self, JoinHandle, sleep};
+use std::sync::mpsc::SyncSender;
+use std::thread::sleep;
 use std::time::Duration;
 
 use log::{debug, error, info, warn};
@@ -12,10 +12,10 @@ use crate::drop_counters::DropStats;
 use crate::error::{self, Error};
 use crate::host_memory::HostPool;
 use crate::protocol::{Command, CommandTransaction, response};
-use crate::rgb::{JpegPacket, RgbStreamParser};
+use crate::rgb::{ColorPipeline, JpegPacket, RgbStreamParser};
 use crate::usb::bulk_stream::BulkStream;
 use crate::usb::{self, DeviceHandle};
-use crate::{DropCounters, DropPolicy, FrameReceiver, decode};
+use crate::{DropCounters, DropPolicy, FrameReceiver};
 
 /// A connected Kinect that hasn't been opened, from [`list_kinects`].
 #[derive(Debug, Clone)]
@@ -56,7 +56,7 @@ pub struct Kinect {
     serial: String,
     firmware: Option<String>,
     rgb_stream: Option<BulkStream>,
-    decode_thread: Option<JoinHandle<()>>,
+    color_pipeline: Option<ColorPipeline>,
     pool: Option<HostPool>,
     color_camera_params: Option<ColorCameraParams>,
     stats: Arc<DropCounters>,
@@ -151,7 +151,7 @@ impl Kinect {
             serial,
             firmware,
             rgb_stream: None,
-            decode_thread: None,
+            color_pipeline: None,
             pool: None,
             color_camera_params,
             stats: Arc::new(DropCounters::default()),
@@ -177,36 +177,13 @@ impl Kinect {
 
         let parser = RgbStreamParser::new(pool);
 
-        let (packet_tx, packet_rx) = mpsc::sync_channel::<JpegPacket>(1);
-        let (frame_tx, frame_rx) = mpsc::sync_channel(1);
-        let (ready_tx, ready_rx) = mpsc::sync_channel(1);
+        let (color_pipeline, packet_tx, frames) = ColorPipeline::start(
+            Self::DROP_POLICY,
+            self.stats.clone(),
+            Arc::new(AtomicBool::new(true)),
+        )?;
 
-        #[cfg(feature = "cuda")]
-        let decoder = decode::run_gpu;
-        #[cfg(not(feature = "cuda"))]
-        let decoder = decode::run_cpu;
-
-        let decode_thread = thread::Builder::new().name("decode".into()).spawn({
-            let drops = self.stats.clone();
-            move || {
-                if let Err(e) = decoder(
-                    packet_rx,
-                    frame_tx,
-                    ready_tx,
-                    Self::DROP_POLICY,
-                    drops,
-                    Arc::new(AtomicBool::new(true)),
-                ) {
-                    error!("decode thread failed: {e}");
-                }
-            }
-        })?;
-
-        if ready_rx.recv().is_err() {
-            let _ = decode_thread.join();
-            return Err(Error::DecoderSetup);
-        }
-        self.decode_thread = Some(decode_thread);
+        self.color_pipeline = Some(color_pipeline);
 
         // TODO: pass a closure to start_rgb instead?
         if let Err(start_err) = self.start_rgb(parser, packet_tx, self.stats.clone()) {
@@ -216,7 +193,7 @@ impl Kinect {
             return Err(start_err);
         }
 
-        Ok(FrameReceiver::new(frame_rx))
+        Ok(frames)
     }
 
     fn start_rgb(
@@ -287,10 +264,8 @@ impl Kinect {
             if let Some(stream) = self.rgb_stream.take() {
                 stream.stop();
             }
-            if let Some(decode_thread) = self.decode_thread.take()
-                && decode_thread.join().is_err()
-            {
-                error!("decode thread panicked");
+            if let Some(color_pipeline) = self.color_pipeline.take() {
+                color_pipeline.stop();
             }
 
             let mut result = self.usb.set_ir_interface_enabled(false);

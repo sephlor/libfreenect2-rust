@@ -16,7 +16,6 @@
 #![warn(missing_docs)]
 
 mod camera_params;
-mod decode;
 mod drop_counters;
 mod error;
 mod frame;

@@ -32,6 +32,7 @@ impl DropCounters {
 /// How many packets and frames a stream dropped because the next stage was
 /// still busy. Counts reset on each `start`.
 #[derive(Debug, Clone, Copy)]
+#[non_exhaustive]
 pub struct DropStats {
     /// Complete JPEG packets dropped before decoding, because the decode
     /// thread was still busy with the previous one.
