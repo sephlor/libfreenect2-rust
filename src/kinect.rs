@@ -1,4 +1,4 @@
-use std::thread::sleep;
+use std::thread::{JoinHandle, sleep};
 use std::time::Duration;
 
 use log::{debug, error, info, warn};
@@ -9,7 +9,7 @@ use crate::error::{self, Error};
 use crate::host_memory::HostPool;
 use crate::protocol::{Command, CommandTransaction, response};
 use crate::rgb::{ColorPipeline, JpegPacket, Sink};
-use crate::usb::bulk_stream::BulkStream;
+use crate::usb::bulk_stream;
 use crate::usb::{self, DeviceHandle};
 use crate::{DropPolicy, DropStats, FrameReceiver};
 
@@ -51,7 +51,7 @@ pub struct Kinect {
     state: State,
     serial: String,
     firmware: Option<String>,
-    color_source: Option<BulkStream>,
+    color_source: Option<JoinHandle<()>>,
     color_pipeline: Option<ColorPipeline>,
     pool: Option<HostPool>,
     color_camera_params: Option<ColorCameraParams>,
@@ -172,9 +172,6 @@ impl Kinect {
 
         let (color_pipeline, packets, frames) = ColorPipeline::start(Self::DROP_POLICY)?;
 
-        self.color_pipeline = Some(color_pipeline);
-
-        // TODO: pass a closure to start_rgb instead?
         if let Err(start_err) = self.start_rgb(pool, packets) {
             if let Err(stop_err) = self.stop() {
                 warn!("cleanup after failed start also failed: {stop_err}")
@@ -182,23 +179,25 @@ impl Kinect {
             return Err(start_err);
         }
 
+        self.color_pipeline = Some(color_pipeline);
+
         Ok(frames)
     }
 
     fn start_rgb(&mut self, pool: HostPool, packets: Sink<JpegPacket>) -> error::Result<()> {
+        // means teardown required
+        self.state = State::Streaming;
+
         self.start_protocol()?;
 
-        let stream = BulkStream::start(self.usb.control_and_rgb_interface(), pool, packets)?;
-        self.color_source = Some(stream);
+        let source = bulk_stream::spawn(self.usb.control_and_rgb_interface(), pool, packets)?;
+        self.color_source = Some(source);
 
         Ok(())
     }
 
     fn start_protocol(&mut self) -> error::Result<()> {
-        info!("starting");
-
-        // means teardown required
-        self.state = State::Streaming;
+        info!("starting color stream");
 
         self.usb.set_video_function_enabled(true)?;
 
@@ -238,7 +237,7 @@ impl Kinect {
         debug!("status: {:?}", status);
 
         self.tx.execute(&Command::set_streaming_enabled())?;
-        info!("streaming enabled");
+        info!("color stream started");
 
         Ok(())
     }
@@ -248,13 +247,14 @@ impl Kinect {
     /// Does nothing if not streaming.
     pub fn stop(&mut self) -> error::Result<()> {
         if self.state == State::Streaming {
-            info!("stopping stream");
-
-            if let Some(stream) = self.color_source.take() {
-                stream.stop();
-            }
+            info!("stopping color stream");
             if let Some(color_pipeline) = self.color_pipeline.take() {
                 self.last_stats = color_pipeline.stop();
+            }
+            if let Some(source) = self.color_source.take()
+                && source.join().is_err()
+            {
+                error!("usb thread panicked");
             }
 
             let mut result = self.usb.set_ir_interface_enabled(false);
@@ -275,7 +275,7 @@ impl Kinect {
                     .tx
                     .execute(command)
                     .map(drop)
-                    .inspect_err(|e| warn!("{command:?} failed while stopping {e}"));
+                    .inspect_err(|e| warn!("{command:?} failed while stopping: {e}"));
                 result = result.and(sent);
             }
 
@@ -283,9 +283,9 @@ impl Kinect {
             result?;
 
             self.state = State::Open;
-            info!("streaming stopped");
+            info!("color stream stopped");
         } else {
-            info!("already stopped, doing nothing");
+            debug!("not streaming, nothing to stop");
         }
         Ok(())
     }

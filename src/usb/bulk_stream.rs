@@ -1,6 +1,3 @@
-use std::fmt::Debug;
-use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
@@ -8,80 +5,46 @@ use log::{debug, error, info, warn};
 use nusb::transfer::{Bulk, In, TransferError};
 use nusb::{Endpoint, Interface};
 
-use crate::host_memory::HostPool;
 use crate::error;
+use crate::host_memory::HostPool;
 use crate::rgb::{JpegPacket, RgbStreamParser, Sink};
 use crate::usb::TIMEOUT;
 
-#[derive(Debug)]
-pub(crate) struct BulkStream {
-    running: Arc<AtomicBool>,
-    handle: Option<JoinHandle<()>>,
-}
+const EP_IN: u8 = 0x83;
+// Try tuning these with env variables later. Remember it must be a multiple of endpoint.max_packet_size()
+const XFER_SIZE: usize = 0x4000;
+const NUM_XFERS: usize = 20;
 
-impl BulkStream {
-    const EP_IN: u8 = 0x83;
-    // Try tuning these with env variables later. Remember it must be a multiple of endpoint.max_packet_size()
-    const XFER_SIZE: usize = 0x4000;
-    const NUM_XFERS: usize = 20;
-
-    pub(crate) fn start(
-        interface: &Interface,
-        pool: HostPool,
-        packets: Sink<JpegPacket>,
-    ) -> error::Result<Self> {
-        let parser = RgbStreamParser::new(pool);
-        let mut endpoint = interface.endpoint::<Bulk, In>(Self::EP_IN)?;
-
-        while endpoint.pending() < Self::NUM_XFERS {
-            let buffer = endpoint.allocate(Self::XFER_SIZE);
-            endpoint.submit(buffer);
-        }
-
-        let running = Arc::new(AtomicBool::new(true));
-
-        let handle = thread::Builder::new().name("usb".into()).spawn({
-            let running = running.clone();
-            move || run(endpoint, parser, running, packets)
-        })?;
-
-        Ok(Self {
-            running,
-            handle: Some(handle),
-        })
-    }
-
-    pub(crate) fn stop(mut self) {
-        self.shutdown();
-    }
-
-    fn shutdown(&mut self) {
-        let Some(handle) = self.handle.take() else {
-            return;
-        };
-        self.running.store(false, Ordering::Relaxed);
-        if handle.join().is_err() {
-            error!("usb thread panicked");
-        }
-    }
-}
-
-impl Drop for BulkStream {
-    fn drop(&mut self) {
-        self.shutdown();
-    }
-}
-
-fn run(
-    mut endpoint: Endpoint<Bulk, In>,
-    mut parser: RgbStreamParser,
-    running: Arc<AtomicBool>,
+/// Claims the rgb endpoint, queues transfers, and spawns the usb thread that
+/// parses them into packets.
+///
+/// The thread runs until the pipeline that owns `packets` stops, so stop the
+/// pipeline before joining the returned handle or the join blocks.
+pub(crate) fn spawn(
+    interface: &Interface,
+    pool: HostPool,
     packets: Sink<JpegPacket>,
-) {
+) -> error::Result<JoinHandle<()>> {
+    let parser = RgbStreamParser::new(pool);
+    let mut endpoint = interface.endpoint::<Bulk, In>(EP_IN)?;
+
+    while endpoint.pending() < NUM_XFERS {
+        let buffer = endpoint.allocate(XFER_SIZE);
+        endpoint.submit(buffer);
+    }
+
+    let handle = thread::Builder::new()
+        .name("usb".into())
+        .spawn(move || run(endpoint, parser, packets))?;
+
+    Ok(handle)
+}
+
+fn run(mut endpoint: Endpoint<Bulk, In>, mut parser: RgbStreamParser, packets: Sink<JpegPacket>) {
     let mut bytes = 0;
     let mut window_start = Instant::now();
 
-    while running.load(Ordering::Relaxed) {
+    while packets.is_running() {
         let Some(completion) = endpoint.wait_next_complete(TIMEOUT) else {
             warn!("no data within {TIMEOUT:?}");
             continue;
@@ -99,7 +62,7 @@ fn run(
                     // */
                     // a live stream can't wait, so drop if the decoder is busy
                     if packets.try_push(packet).is_err() {
-                        error!("receiver disconnected, stopping");
+                        debug!("decoder disconnected, stopping usb thread");
                         break;
                     }
                 }

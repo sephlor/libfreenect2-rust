@@ -156,7 +156,7 @@ fn send(frames: &Sink<Frame>, frame: Frame, policy: DropPolicy) -> Result<(), Cl
         DropPolicy::Block => frames.push(frame),
     };
     if sent.is_err() {
-        info!("frame receiver disconnected or pipeline stopped, stopping");
+        debug!("frame receiver disconnected or pipeline stopped, stopping decoder");
     }
     sent
 }
