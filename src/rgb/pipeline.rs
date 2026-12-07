@@ -5,7 +5,7 @@ use std::thread::{self, JoinHandle};
 
 use log::error;
 
-use crate::rgb::{JpegPacket, decode};
+use crate::rgb::{JpegPacket, Sink, decode};
 use crate::{DropCounters, DropPolicy, DropStats, Error, FrameReceiver, error};
 
 #[derive(Debug)]
@@ -16,8 +16,11 @@ pub(crate) struct ColorPipeline {
 }
 
 impl ColorPipeline {
+    /// Spawns the decoder and waits until it's ready. `frame_policy` decides
+    /// what happens when a decoded frame is ready but the previous one hasn't
+    /// been taken from the [`FrameReceiver`] yet.
     pub(crate) fn start(
-        policy: DropPolicy,
+        frame_policy: DropPolicy,
     ) -> error::Result<(Self, SyncSender<JpegPacket>, FrameReceiver)> {
         let running = Arc::new(AtomicBool::new(true));
         let counters = Arc::new(DropCounters::default());
@@ -31,13 +34,16 @@ impl ColorPipeline {
         #[cfg(not(feature = "cuda"))]
         let decode = decode::run_cpu;
 
-        let decoder = thread::Builder::new().name("decode".into()).spawn({
-            let running = running.clone();
-            let counters = counters.clone();
-            move || {
-                if let Err(e) = decode(packet_rx, frame_tx, ready_tx, policy, counters, running) {
-                    error!("decode thread failed: {e}");
-                }
+        let frames = Sink::new(
+            frame_tx,
+            running.clone(),
+            counters.clone(),
+            DropCounters::frame_dropped,
+        );
+
+        let decoder = thread::Builder::new().name("decode".into()).spawn(move || {
+            if let Err(e) = decode(packet_rx, frames, frame_policy, ready_tx) {
+                error!("decode thread failed: {e}");
             }
         })?;
 

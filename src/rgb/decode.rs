@@ -1,8 +1,5 @@
-use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::mpsc::{Receiver, SyncSender, TrySendError};
-use std::thread;
-use std::time::{Duration, Instant};
+use std::sync::mpsc::{Receiver, SyncSender};
+use std::time::Instant;
 
 #[cfg(feature = "cuda")]
 use cuda_core::{Context, DeviceBuffer};
@@ -14,8 +11,8 @@ use zune_jpeg::zune_core::options::DecoderOptions;
 
 #[cfg(feature = "cuda")]
 use crate::nvjpeg::{self, Handle, State};
-use crate::rgb::JpegPacket;
-use crate::{DropCounters, DropPolicy, Frame, error};
+use crate::rgb::{Closed, JpegPacket, Sink};
+use crate::{DropPolicy, Frame, error};
 
 /// Decodes on the GPU with nvJPEG.
 ///
@@ -25,11 +22,9 @@ use crate::{DropCounters, DropPolicy, Frame, error};
 #[cfg(feature = "cuda")]
 pub(crate) fn run_gpu(
     packets: Receiver<JpegPacket>,
-    frames: SyncSender<Frame>,
-    ready: SyncSender<()>,
+    frames: Sink<Frame>,
     policy: DropPolicy,
-    drops: Arc<DropCounters>,
-    running: Arc<AtomicBool>,
+    ready: SyncSender<()>,
 ) -> error::Result<()> {
     // Retains device 0's primary context, the same one HostPool uses, so the
     // pinned packet buffers are valid here. nvJPEG and the copies share one
@@ -91,7 +86,7 @@ pub(crate) fn run_gpu(
             decode_end,
         );
 
-        if !send_frame(&frames, frame, policy, &drops, &running) {
+        if send(&frames, frame, policy).is_err() {
             break;
         }
     }
@@ -105,11 +100,9 @@ pub(crate) fn run_gpu(
 #[cfg_attr(feature = "cuda", allow(dead_code))]
 pub(crate) fn run_cpu(
     packets: Receiver<JpegPacket>,
-    frames: SyncSender<Frame>,
-    ready: SyncSender<()>,
+    frames: Sink<Frame>,
     policy: DropPolicy,
-    drops: Arc<DropCounters>,
-    running: Arc<AtomicBool>,
+    ready: SyncSender<()>,
 ) -> error::Result<()> {
     let options = DecoderOptions::default().jpeg_set_out_colorspace(ColorSpace::RGB);
     let _ = ready.send(());
@@ -147,7 +140,7 @@ pub(crate) fn run_cpu(
             decode_end,
         );
 
-        if !send_frame(&frames, frame, policy, &drops, &running) {
+        if send(&frames, frame, policy).is_err() {
             break;
         }
     }
@@ -155,32 +148,15 @@ pub(crate) fn run_cpu(
     Ok(())
 }
 
-fn send_frame(
-    frames: &SyncSender<Frame>,
-    frame: Frame,
-    policy: DropPolicy,
-    drops: &DropCounters,
-    running: &AtomicBool,
-) -> bool {
-    let mut frame = frame;
-    loop {
-        match frames.try_send(frame) {
-            Ok(()) => return true,
-            Err(TrySendError::Disconnected(_)) => {
-                log::info!("receiver disconnected, stopping");
-                return false;
-            }
-            Err(TrySendError::Full(f)) => {
-                if policy == DropPolicy::Drop {
-                    drops.frame_dropped();
-                    return true;
-                }
-                if !running.load(Ordering::Relaxed) {
-                    return false;
-                }
-                frame = f;
-                thread::sleep(Duration::from_millis(1));
-            }
-        }
+/// Sends a decoded frame the way the frame policy says. `Err` means stop
+/// decoding: the receiver is gone or the pipeline stopped.
+fn send(frames: &Sink<Frame>, frame: Frame, policy: DropPolicy) -> Result<(), Closed> {
+    let sent = match policy {
+        DropPolicy::Drop => frames.try_push(frame),
+        DropPolicy::Block => frames.push(frame),
+    };
+    if sent.is_err() {
+        info!("frame receiver disconnected or pipeline stopped, stopping");
     }
+    sent
 }
