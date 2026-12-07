@@ -39,8 +39,8 @@ fn run() -> Result<(), Box<dyn Error>> {
     let render_result = render::run(next_frame, None);
 
     times.summary();
-    replay.stop()?;
     println!("stats: {}", replay.stats());
+    replay.stop()?;
 
     render_result
 }

@@ -9,6 +9,7 @@ use log::{debug, error, info, warn};
 use nusb::transfer::{Bulk, In, TransferError};
 use nusb::{Endpoint, Interface};
 
+use crate::host_memory::HostPool;
 use crate::rgb::{JpegPacket, RgbStreamParser};
 use crate::usb::TIMEOUT;
 use crate::{DropCounters, error};
@@ -27,10 +28,11 @@ impl BulkStream {
 
     pub(crate) fn start(
         interface: &Interface,
-        parser: RgbStreamParser,
+        pool: HostPool,
         packets: SyncSender<JpegPacket>,
         drops: Arc<DropCounters>,
     ) -> error::Result<Self> {
+        let parser = RgbStreamParser::new(pool);
         let mut endpoint = interface.endpoint::<Bulk, In>(Self::EP_IN)?;
 
         while endpoint.pending() < Self::NUM_XFERS {

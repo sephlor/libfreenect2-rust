@@ -16,11 +16,6 @@ impl DropCounters {
         self.frames.fetch_add(1, Ordering::Relaxed);
     }
 
-    pub(crate) fn reset(&self) {
-        self.packets.store(0, Ordering::Relaxed);
-        self.frames.store(0, Ordering::Relaxed);
-    }
-
     pub(crate) fn snapshot(&self) -> DropStats {
         DropStats {
             packets: self.packets.load(Ordering::Relaxed),
@@ -31,7 +26,7 @@ impl DropCounters {
 
 /// How many packets and frames a stream dropped because the next stage was
 /// still busy. Counts reset on each `start`.
-#[derive(Debug, Clone, Copy)]
+#[derive(Default, Debug, Clone, Copy)]
 #[non_exhaustive]
 pub struct DropStats {
     /// Complete JPEG packets dropped before decoding, because the decode

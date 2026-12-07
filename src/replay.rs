@@ -8,10 +8,9 @@ use std::{fs, io};
 
 use log::{debug, error, info};
 
-use crate::drop_counters::DropStats;
 use crate::host_memory::HostPool;
 use crate::rgb::{ColorPipeline, JpegPacket};
-use crate::{DropCounters, DropPolicy, Error, FrameReceiver, error};
+use crate::{DropPolicy, DropStats, Error, FrameReceiver, error};
 
 /// Plays back recorded color packets as if they came from a [`Kinect`](crate::Kinect).
 ///
@@ -20,11 +19,10 @@ use crate::{DropCounters, DropPolicy, Error, FrameReceiver, error};
 /// at 30 fps.
 #[derive(Debug)]
 pub struct Replay {
-    running: Arc<AtomicBool>,
     pool: Option<HostPool>,
     color_pipeline: Option<ColorPipeline>,
     stream_handle: Option<JoinHandle<()>>,
-    stats: Arc<DropCounters>,
+    last_stats: DropStats,
 }
 
 impl Default for Replay {
@@ -41,11 +39,10 @@ impl Replay {
     /// Creates a stopped replay. Nothing is read until [`start`](Self::start).
     pub fn new() -> Self {
         Replay {
-            running: Arc::new(AtomicBool::new(false)),
             pool: None,
             color_pipeline: None,
             stream_handle: None,
-            stats: Arc::new(DropCounters::default()),
+            last_stats: DropStats::default(),
         }
     }
 
@@ -56,20 +53,18 @@ impl Replay {
     /// if already started, or with an IO error if the recording directory
     /// can't be read.
     pub fn start(&mut self) -> error::Result<FrameReceiver> {
-        if self.running.load(Ordering::Relaxed) {
+        if self.color_pipeline.is_some() {
             return Err(Error::AlreadyStreaming);
         }
-        self.stats.reset();
-
-        self.running.store(true, Ordering::Relaxed);
 
         let pool = match &self.pool {
             Some(pool) => pool.clone(),
             None => self.pool.insert(HostPool::new()?).clone(),
         };
 
-        let (color_pipeline, packet_tx, frames) =
-            ColorPipeline::start(Self::DROP_POLICY, self.stats.clone(), self.running.clone())?;
+        let (color_pipeline, packet_tx, frames) = ColorPipeline::start(Self::DROP_POLICY)?;
+
+        let running = color_pipeline.running();
 
         self.color_pipeline = Some(color_pipeline);
 
@@ -93,7 +88,6 @@ impl Replay {
         paths.sort_by_key(|(seq, _)| *seq);
 
         self.stream_handle = Some(thread::Builder::new().name("replay".into()).spawn({
-            let running = self.running.clone();
             move || {
                 if let Err(e) = Replay::run(pool, paths, packet_tx, running) {
                     error!("replay thread failed: {e}");
@@ -142,22 +136,24 @@ impl Replay {
     /// Stops the replay and waits for its threads to finish. Does nothing if
     /// not started. Also called on drop.
     pub fn stop(&mut self) -> error::Result<()> {
-        self.running.store(false, Ordering::Relaxed);
+        if let Some(color_pipeline) = self.color_pipeline.take() {
+            self.last_stats = color_pipeline.stop();
+        }
         if let Some(stream) = self.stream_handle.take()
             && stream.join().is_err()
         {
             error!("stream thread panicked")
         }
-        if let Some(color_pipeline) = self.color_pipeline.take() {
-            color_pipeline.stop();
-        }
+
         Ok(())
     }
 
     /// Drop counts for the current replay, or the last one if stopped.
     /// Always zero, because a replay blocks instead of dropping.
     pub fn stats(&self) -> DropStats {
-        self.stats.snapshot()
+        self.color_pipeline
+            .as_ref()
+            .map_or(self.last_stats, ColorPipeline::stats)
     }
 }
 
