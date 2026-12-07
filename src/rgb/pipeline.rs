@@ -1,6 +1,6 @@
 use std::sync::Arc;
-use std::sync::atomic::AtomicBool;
-use std::sync::mpsc::{self, SyncSender};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc;
 use std::thread::{self, JoinHandle};
 
 use log::error;
@@ -19,9 +19,12 @@ impl ColorPipeline {
     /// Spawns the decoder and waits until it's ready. `frame_policy` decides
     /// what happens when a decoded frame is ready but the previous one hasn't
     /// been taken from the [`FrameReceiver`] yet.
+    ///
+    /// The packet source sends into the returned [`Sink`], choosing
+    /// [`try_push`](Sink::try_push) or [`push`](Sink::push) itself.
     pub(crate) fn start(
         frame_policy: DropPolicy,
-    ) -> error::Result<(Self, SyncSender<JpegPacket>, FrameReceiver)> {
+    ) -> error::Result<(Self, Sink<JpegPacket>, FrameReceiver)> {
         let running = Arc::new(AtomicBool::new(true));
         let counters = Arc::new(DropCounters::default());
 
@@ -34,6 +37,12 @@ impl ColorPipeline {
         #[cfg(not(feature = "cuda"))]
         let decode = decode::run_cpu;
 
+        let packets = Sink::new(
+            packet_tx,
+            running.clone(),
+            counters.clone(),
+            DropCounters::packet_dropped,
+        );
         let frames = Sink::new(
             frame_tx,
             running.clone(),
@@ -58,17 +67,9 @@ impl ColorPipeline {
                 counters,
                 decoder,
             },
-            packet_tx,
+            packets,
             FrameReceiver::new(frame_rx),
         ))
-    }
-
-    pub(crate) fn running(&self) -> Arc<AtomicBool> {
-        self.running.clone()
-    }
-
-    pub(crate) fn counters(&self) -> Arc<DropCounters> {
-        self.counters.clone()
     }
 
     pub(crate) fn stats(&self) -> DropStats {
@@ -76,8 +77,7 @@ impl ColorPipeline {
     }
 
     pub(crate) fn stop(self) -> DropStats {
-        self.running
-            .store(false, std::sync::atomic::Ordering::Relaxed);
+        self.running.store(false, Ordering::Relaxed);
         if self.decoder.join().is_err() {
             error!("decode thread panicked");
         }

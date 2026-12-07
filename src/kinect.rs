@@ -1,5 +1,3 @@
-use std::sync::Arc;
-use std::sync::mpsc::SyncSender;
 use std::thread::sleep;
 use std::time::Duration;
 
@@ -10,10 +8,10 @@ use crate::camera_params::ColorCameraParams;
 use crate::error::{self, Error};
 use crate::host_memory::HostPool;
 use crate::protocol::{Command, CommandTransaction, response};
-use crate::rgb::{ColorPipeline, JpegPacket};
+use crate::rgb::{ColorPipeline, JpegPacket, Sink};
 use crate::usb::bulk_stream::BulkStream;
 use crate::usb::{self, DeviceHandle};
-use crate::{DropCounters, DropPolicy, DropStats, FrameReceiver};
+use crate::{DropPolicy, DropStats, FrameReceiver};
 
 /// A connected Kinect that hasn't been opened, from [`list_kinects`].
 #[derive(Debug, Clone)]
@@ -172,14 +170,12 @@ impl Kinect {
             None => self.pool.insert(HostPool::new()?).clone(),
         };
 
-        let (color_pipeline, packet_tx, frames) = ColorPipeline::start(Self::DROP_POLICY)?;
-
-        let counters = color_pipeline.counters();
+        let (color_pipeline, packets, frames) = ColorPipeline::start(Self::DROP_POLICY)?;
 
         self.color_pipeline = Some(color_pipeline);
 
         // TODO: pass a closure to start_rgb instead?
-        if let Err(start_err) = self.start_rgb(pool, packet_tx, counters) {
+        if let Err(start_err) = self.start_rgb(pool, packets) {
             if let Err(stop_err) = self.stop() {
                 warn!("cleanup after failed start also failed: {stop_err}")
             }
@@ -189,15 +185,10 @@ impl Kinect {
         Ok(frames)
     }
 
-    fn start_rgb(
-        &mut self,
-        pool: HostPool,
-        packets: SyncSender<JpegPacket>,
-        drops: Arc<DropCounters>,
-    ) -> error::Result<()> {
+    fn start_rgb(&mut self, pool: HostPool, packets: Sink<JpegPacket>) -> error::Result<()> {
         self.start_protocol()?;
 
-        let stream = BulkStream::start(self.usb.control_and_rgb_interface(), pool, packets, drops)?;
+        let stream = BulkStream::start(self.usb.control_and_rgb_interface(), pool, packets)?;
         self.color_source = Some(stream);
 
         Ok(())

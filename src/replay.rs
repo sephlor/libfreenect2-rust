@@ -1,7 +1,4 @@
 use std::path::PathBuf;
-use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::mpsc::SyncSender;
 use std::thread::{self, JoinHandle, sleep};
 use std::time::{Duration, Instant};
 use std::{fs, io};
@@ -9,7 +6,7 @@ use std::{fs, io};
 use log::{debug, error, info};
 
 use crate::host_memory::HostPool;
-use crate::rgb::{ColorPipeline, JpegPacket};
+use crate::rgb::{ColorPipeline, JpegPacket, Sink};
 use crate::{DropPolicy, DropStats, Error, FrameReceiver, error};
 
 /// Plays back recorded color packets as if they came from a [`Kinect`](crate::Kinect).
@@ -32,8 +29,6 @@ impl Default for Replay {
 }
 
 impl Replay {
-    // TODO: replay doesn't drop by design, so refactor the Arc out of
-    // the decode fns or make it a more generic counter of failures.
     const DROP_POLICY: DropPolicy = DropPolicy::Block;
 
     /// Creates a stopped replay. Nothing is read until [`start`](Self::start).
@@ -62,9 +57,7 @@ impl Replay {
             None => self.pool.insert(HostPool::new()?).clone(),
         };
 
-        let (color_pipeline, packet_tx, frames) = ColorPipeline::start(Self::DROP_POLICY)?;
-
-        let running = color_pipeline.running();
+        let (color_pipeline, packets, frames) = ColorPipeline::start(Self::DROP_POLICY)?;
 
         self.color_pipeline = Some(color_pipeline);
 
@@ -89,7 +82,7 @@ impl Replay {
 
         self.color_source = Some(thread::Builder::new().name("replay".into()).spawn({
             move || {
-                if let Err(e) = Replay::run(paths, pool, packet_tx, running) {
+                if let Err(e) = Replay::run(paths, pool, packets) {
                     error!("replay thread failed: {e}");
                 }
             }
@@ -101,8 +94,7 @@ impl Replay {
     fn run(
         paths: Vec<(u32, PathBuf)>,
         pool: HostPool,
-        packets: SyncSender<JpegPacket>,
-        running: Arc<AtomicBool>,
+        packets: Sink<JpegPacket>,
     ) -> error::Result<()> {
         let target_fps = 30;
         let period = Duration::from_secs(1) / target_fps;
@@ -110,7 +102,7 @@ impl Replay {
         info!("replaying at {target_fps} fps");
 
         for (sequence, path) in paths {
-            if !running.load(Ordering::Relaxed) {
+            if !packets.is_running() {
                 break;
             }
             let jpeg_data = fs::read(path)?;
@@ -119,8 +111,8 @@ impl Replay {
             };
 
             // not dropping packets for replays
-            if packets.send(packet).is_err() {
-                info!("receiver disconnected, stopping");
+            if packets.push(packet).is_err() {
+                info!("receiver disconnected or pipeline stopped, stopping");
                 break;
             }
 

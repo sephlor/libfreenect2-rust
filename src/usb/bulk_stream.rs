@@ -1,7 +1,6 @@
 use std::fmt::Debug;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::mpsc::{SyncSender, TrySendError};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
@@ -10,9 +9,9 @@ use nusb::transfer::{Bulk, In, TransferError};
 use nusb::{Endpoint, Interface};
 
 use crate::host_memory::HostPool;
-use crate::rgb::{JpegPacket, RgbStreamParser};
+use crate::error;
+use crate::rgb::{JpegPacket, RgbStreamParser, Sink};
 use crate::usb::TIMEOUT;
-use crate::{DropCounters, error};
 
 #[derive(Debug)]
 pub(crate) struct BulkStream {
@@ -29,8 +28,7 @@ impl BulkStream {
     pub(crate) fn start(
         interface: &Interface,
         pool: HostPool,
-        packets: SyncSender<JpegPacket>,
-        drops: Arc<DropCounters>,
+        packets: Sink<JpegPacket>,
     ) -> error::Result<Self> {
         let parser = RgbStreamParser::new(pool);
         let mut endpoint = interface.endpoint::<Bulk, In>(Self::EP_IN)?;
@@ -44,7 +42,7 @@ impl BulkStream {
 
         let handle = thread::Builder::new().name("usb".into()).spawn({
             let running = running.clone();
-            move || run(endpoint, parser, running, packets, drops)
+            move || run(endpoint, parser, running, packets)
         })?;
 
         Ok(Self {
@@ -78,8 +76,7 @@ fn run(
     mut endpoint: Endpoint<Bulk, In>,
     mut parser: RgbStreamParser,
     running: Arc<AtomicBool>,
-    packets: SyncSender<JpegPacket>,
-    drops: Arc<DropCounters>,
+    packets: Sink<JpegPacket>,
 ) {
     let mut bytes = 0;
     let mut window_start = Instant::now();
@@ -100,16 +97,10 @@ fn run(
                         packet.jpeg_data(),
                     );
                     // */
-                    match packets.try_send(packet) {
-                        Err(TrySendError::Disconnected(_)) => {
-                            error!("receiver disconnected, stopping");
-                            break;
-                        }
-                        Err(TrySendError::Full(_)) => {
-                            drops.packet_dropped();
-                            debug!("receiver full, dropping packet")
-                        }
-                        Ok(()) => {}
+                    // a live stream can't wait, so drop if the decoder is busy
+                    if packets.try_push(packet).is_err() {
+                        error!("receiver disconnected, stopping");
+                        break;
                     }
                 }
                 bytes += completion.buffer.len();

@@ -70,6 +70,12 @@ impl<T> Sink<T> {
             }
         }
     }
+
+    /// False once the pipeline has stopped. Producers check this between
+    /// items.
+    pub(crate) fn is_running(&self) -> bool {
+        self.running.load(Ordering::Relaxed)
+    }
 }
 
 #[cfg(test)]
