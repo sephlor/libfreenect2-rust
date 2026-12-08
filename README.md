@@ -10,6 +10,7 @@ A Rust driver for the Kinect v2, built from-scratch Rust implementation modeled 
 - **GPU decode through hand-written FFI:** a minimal nvJPEG binding with a safe wrapper. Lifetimes stop a decoder state from outliving its library handle, and buffer sizes are checked before anything reaches C.
 - **Pinned host memory from a CUDA memory pool:** compressed frames are assembled in page-locked buffers that return to the pool when dropped. This dependds on a method in an [unmerged PR to NVIDIA's cuda-rust](https://github.com/NVIDIA/cuda-rust/pull/1803).
 - **No frame backlog:** every handoff between threads holds at most one item. A slow consumer loses frames instead of building up a queue or stalling USB.
+- **Record and replay:** save a session's compressed packets to disk, then play them back through the same decode pipeline without a Kinect, either live-paced or as fast as possible for benchmarking.
 - **Works without a GPU:** turn off the `cuda` feature for heap buffers and CPU decoding with [`zune-jpeg`](https://crates.io/crates/zune-jpeg) (works much faster in `--release` mode).
 - **Small public API:** no USB, CUDA or channel types leak into it.
 
@@ -33,6 +34,23 @@ fn main() -> libfreenect2_rust::Result<()> {
 
 Frames are packed RGB and carry the device's timestamp, exposure, gain and gamma. `FrameReceiver` also has `recv`, `recv_timeout` and `try_recv`. Dropping a `Kinect` stops and closes it.
 
+`Replay` plays back a recording through the same pipeline and returns the same `FrameReceiver`, which ends after the last frame:
+
+```rust
+use libfreenect2_rust::{Replay, ReplayMode};
+
+let mut replay = Replay::new()
+    .with_dir("output/recordings/1765000000")
+    .with_mode(ReplayMode::Benchmark);
+let frames = replay.start()?;
+for frame in &frames {
+    println!("seq {} decoded in {:?}", frame.sequence(), frame.decode_duration());
+}
+println!("{}", replay.stats());
+```
+
+`ReplayMode::Live` (the default) sends at 30 fps and drops packets and frames like the device. `ReplayMode::Benchmark` sends as fast as possible and waits instead of dropping, so every frame is delivered.
+
 ## How it works
 
 ```mermaid
@@ -48,15 +66,19 @@ flowchart TD
     C -->|"channel of 1, drop if full"| A["Application code with FrameReceiver"]
 ```
 
+A `Replay` swaps the usb thread for a replay thread that reads `packet_<sequence>.jpeg` files. The decode thread and `FrameReceiver` are the same. In `Benchmark` mode both channels wait instead of dropping.
+
 | Module | Job |
 |---|---|
-| [`usb`](src/usb) | Find, reset and open the device; control requests; the bulk transfer loop |
+| [`usb`](src/usb) | Find, reset and open the device; control requests; the bulk transfer loop; recording packets to disk |
 | [`protocol`](src/protocol) | Encode commands, run transactions, parse responses |
-| [`rgb`](src/rgb) | Reassemble JPEG frames from bulk chunks ([packet format](docs/rgb-packet-format.md)) |
+| [`rgb`](src/rgb) | Reassemble JPEG frames from bulk chunks ([packet format](docs/rgb-packet-format.md)); the color pipeline with its GPU and CPU decode loops |
 | [`host_memory`](src/host_memory) | Pinned CUDA pool or plain heap, behind the same interface |
 | [`nvjpeg`](src/nvjpeg) | Raw bindings and the safe wrapper |
-| [`decode`](src/decode.rs) | GPU and CPU decode loops, `Frame`, `FrameReceiver` |
+| [`frame`](src/frame.rs) | `Frame` and `FrameReceiver` |
+| [`drop_counters`](src/drop_counters.rs) | Drop counting and the public `DropStats` |
 | [`kinect`](src/kinect.rs) | Device lifecycle and the public `Kinect` type |
+| [`replay`](src/replay.rs) | Playback of recorded packets and the public `Replay` type |
 
 ## Design notes
 
@@ -90,8 +112,10 @@ cargo run --release --no-default-features --example view_rgb
 
 | Example | What it does |
 |---|---|
-| [`view_rgb`](examples/view_rgb.rs) | Live video in an OpenGL window (Esc to exit) |
+| [`view_rgb`](examples/view_rgb.rs) | Live video in an OpenGL window (Esc to exit). `view_rgb record [SECONDS]` also saves the packets to `output/recordings/<unix seconds>/` |
+| [`replay`](examples/replay.rs) | Plays a recording in the same window: `replay [DIR]`, defaulting to the newest recording |
 | [`info`](examples/info.rs) | Prints serial number, firmware version and color camera parameters |
+| [`annotate_skeletons`](examples/annotate_skeletons.rs) | Live pose estimation with a YOLO model, drawn over the video: `annotate_skeletons [MODEL]`, defaulting to `~/dev/models/yolo26n-pose.onnx` |
 
 Set `RUST_LOG=debug` for per-frame logging. The repo also includes a [devcontainer](.devcontainer) with the CUDA and Rust toolchains.
 
@@ -102,7 +126,7 @@ cargo test --no-default-features   # no GPU or Kinect needed
 cargo test                         # adds the nvJPEG tests, needs an NVIDIA GPU
 ```
 
-The tests cover command encoding, response parsing and transaction validation. The GPU tests also check malformed JPEG input, and compare a full decode against both the source image and an independent CPU decoder. The nvJPEG tests currently expect version 13.3.
+The tests cover command encoding, response parsing, transaction validation, and the one-slot handoff between pipeline threads. The GPU tests also check malformed JPEG input, and compare a full decode against both the source image and an independent CPU decoder. The nvJPEG tests currently expect version 13.3.
 
 CI checks formatting, then builds, lints and tests without CUDA, and builds with CUDA in NVIDIA's container. It has no GPU or Kinect, so the GPU tests and streaming are checked by hand.
 
@@ -118,9 +142,9 @@ CI checks formatting, then builds, lints and tests without CUDA, and builds with
 
 ## Roadmap
 
-1. Parser tests, and record/replay so the pipeline runs without a Kinect.
-2. Per-stage latency measurements.
-3. Example with real-time pose estimation with ONNX Runtime, keeping frames on the GPU from decode through inference. An early version using an off-the-shelf inference crate is on the [`draw-skeletons`](https://github.com/sephlor/libfreenect2-rust/tree/draw-skeletons) branch.
+1. Parser tests, using recorded packets.
+2. Per-stage latency measurements. Decode time is measured so far.
+3. Real-time pose estimation with ONNX Runtime, keeping frames on the GPU from decode through inference. An early version using an off-the-shelf inference crate is the [`annotate_skeletons`](examples/annotate_skeletons.rs) example.
 4. CUDA–OpenGL interop, so frames display without a host copy.
 
 ## Acknowledgments

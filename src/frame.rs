@@ -128,16 +128,18 @@ pub enum RecvError {
     Empty,
 
     /// The stream has ended and no more frames will arrive, for example after
-    /// `stop` or if the device was unplugged.
+    /// `stop`, if the device was unplugged, or after a replay's last frame.
     #[error("stream stopped")]
     Disconnected,
 }
 
 /// Receives decoded frames from a stream started by
-/// [`Kinect::start`](crate::Kinect::start).
+/// [`Kinect::start`](crate::Kinect::start) or [`Replay::start`](crate::Replay::start).
 ///
 /// Holds at most one frame. If it isn't taken before the next one is
-/// decoded, the newer frame is dropped.
+/// decoded, the newer frame is dropped, except in
+/// [`ReplayMode::Benchmark`](crate::ReplayMode::Benchmark), where the decoder
+/// waits instead.
 ///
 /// Iterating (`for frame in &frames`) blocks like [`recv`](Self::recv) and
 /// ends when the stream does.

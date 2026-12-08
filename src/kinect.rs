@@ -10,9 +10,8 @@ use crate::error::{self, Error};
 use crate::host_memory::HostPool;
 use crate::protocol::{Command, CommandTransaction, response};
 use crate::rgb::{ColorPipeline, JpegPacket, Sink};
-use crate::usb::bulk_stream;
 use crate::usb::recorder::Recorder;
-use crate::usb::{self, DeviceHandle};
+use crate::usb::{self, DeviceHandle, bulk_stream};
 use crate::{DropPolicy, DropStats, FrameReceiver};
 
 /// A connected Kinect that hasn't been opened, from [`list_kinects`].

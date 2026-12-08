@@ -9,7 +9,8 @@ use crate::host_memory::HostPool;
 use crate::rgb::{ColorPipeline, JpegPacket, Sink};
 use crate::{DropPolicy, DropStats, Error, FrameReceiver, error};
 
-/// What a [`Replay`] does when a later stage is still busy.
+/// How fast a [`Replay`] sends packets, and what it does when a later stage
+/// is still busy.
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum ReplayMode {

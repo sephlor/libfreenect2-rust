@@ -18,7 +18,8 @@ use crate::{DropPolicy, Frame, error};
 ///
 /// Sends on `ready` once setup (CUDA context, nvJPEG handle and state)
 /// succeeds. If setup fails, `ready` drops without sending, so
-/// `Kinect::start` can fail before streaming begins.
+/// [`ColorPipeline::start`](crate::rgb::ColorPipeline::start) fails before
+/// any packets are sent.
 #[cfg(feature = "cuda")]
 pub(crate) fn run_gpu(
     packets: Receiver<JpegPacket>,

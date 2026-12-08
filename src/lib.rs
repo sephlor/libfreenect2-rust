@@ -13,6 +13,9 @@
 //! kinect.close()?;
 //! # Ok::<(), libfreenect2_rust::Error>(())
 //! ```
+//!
+//! [`Replay`] plays back recorded packets through the same pipeline without a
+//! Kinect, and also returns a [`FrameReceiver`].
 #![warn(missing_docs)]
 
 mod camera_params;

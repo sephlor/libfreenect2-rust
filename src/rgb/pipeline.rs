@@ -1,6 +1,5 @@
-use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::mpsc;
+use std::sync::{Arc, mpsc};
 use std::thread::{self, JoinHandle};
 
 use log::error;
@@ -50,11 +49,13 @@ impl ColorPipeline {
             DropCounters::frame_dropped,
         );
 
-        let decoder = thread::Builder::new().name("decode".into()).spawn(move || {
-            if let Err(e) = decode(packet_rx, frames, frame_policy, ready_tx) {
-                error!("decode thread failed: {e}");
-            }
-        })?;
+        let decoder = thread::Builder::new()
+            .name("decode".into())
+            .spawn(move || {
+                if let Err(e) = decode(packet_rx, frames, frame_policy, ready_tx) {
+                    error!("decode thread failed: {e}");
+                }
+            })?;
 
         if ready_rx.recv().is_err() {
             let _ = decoder.join();
