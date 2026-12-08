@@ -34,4 +34,4 @@ pub(crate) use drop_counters::{DropCounters, DropPolicy};
 pub use error::{Error, Result, UsbError};
 pub use frame::{Frame, FrameIntoIter, FrameIter, FrameReceiver, RecvError};
 pub use kinect::{Kinect, KinectInfo, list_kinects};
-pub use replay::Replay;
+pub use replay::{Replay, ReplayMode};

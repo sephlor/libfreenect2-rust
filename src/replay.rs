@@ -9,13 +9,47 @@ use crate::host_memory::HostPool;
 use crate::rgb::{ColorPipeline, JpegPacket, Sink};
 use crate::{DropPolicy, DropStats, Error, FrameReceiver, error};
 
+/// What a [`Replay`] does when a later stage is still busy.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum ReplayMode {
+    /// Sends at 30 fps and drops packets and frames like a live
+    /// [`Kinect`](crate::Kinect).
+    #[default]
+    Live,
+    /// Sends as fast as possible and waits instead of dropping, so every
+    /// packet is decoded and delivered. Use this to measure throughput and
+    /// stage durations.
+    Benchmark,
+}
+
+impl ReplayMode {
+    fn policy(self) -> DropPolicy {
+        match self {
+            ReplayMode::Live => DropPolicy::Drop,
+            ReplayMode::Benchmark => DropPolicy::Block,
+        }
+    }
+
+    /// `None` means unpaced.
+    fn fps(self) -> Option<u32> {
+        match self {
+            ReplayMode::Live => Some(30),
+            ReplayMode::Benchmark => None,
+        }
+    }
+}
+
 /// Plays back recorded color packets as if they came from a [`Kinect`](crate::Kinect).
 ///
-/// Reads `packet_<sequence>.jpeg` files from `output/complete_packets/` in
-/// sequence order and sends them through the same decoder as the live camera,
-/// at 30 fps.
+/// Reads `packet_<sequence>.jpeg` files from its directory (set with
+/// [`with_dir`](Self::with_dir)) in sequence order and sends them through the
+/// same decoder as the live camera, paced and buffered according to its
+/// [`ReplayMode`].
 #[derive(Debug)]
 pub struct Replay {
+    dir: PathBuf,
+    mode: ReplayMode,
     pool: Option<HostPool>,
     color_pipeline: Option<ColorPipeline>,
     color_source: Option<JoinHandle<()>>,
@@ -29,17 +63,33 @@ impl Default for Replay {
 }
 
 impl Replay {
-    const DROP_POLICY: DropPolicy = DropPolicy::Block;
-    const DIR: &str = "output/complete_packets/";
+    const DEFAULT_DIR: &str = "output/complete_packets/";
 
-    /// Creates a stopped replay. Nothing is read until [`start`](Self::start).
+    /// Creates a stopped replay of `output/complete_packets/` in
+    /// [`ReplayMode::Live`]. Nothing is read until [`start`](Self::start).
     pub fn new() -> Self {
         Replay {
+            dir: PathBuf::from(Self::DEFAULT_DIR),
+            mode: ReplayMode::default(),
             pool: None,
             color_pipeline: None,
             color_source: None,
             last_stats: DropStats::default(),
         }
+    }
+
+    /// Sets the directory to read packets from, such as a recording made
+    /// with `Kinect::record_to`. Takes effect on the next
+    /// [`start`](Self::start).
+    pub fn with_dir(mut self, dir: impl Into<PathBuf>) -> Self {
+        self.dir = dir.into();
+        self
+    }
+
+    /// Sets the mode. Takes effect on the next [`start`](Self::start).
+    pub fn with_mode(mut self, mode: ReplayMode) -> Self {
+        self.mode = mode;
+        self
     }
 
     /// Starts the replay and returns the receiver for its frames.
@@ -58,13 +108,13 @@ impl Replay {
             None => self.pool.insert(HostPool::new()?).clone(),
         };
 
-        let paths = scan(Path::new(Self::DIR))?;
+        let paths = scan(&self.dir)?;
         if paths.is_empty() {
-            warn!("no packet_<sequence>.jpeg files in {}", Self::DIR);
+            warn!("no packet_<sequence>.jpeg files in {}", self.dir.display());
         }
-        let (color_pipeline, packets, frames) = ColorPipeline::start(Self::DROP_POLICY)?;
+        let (color_pipeline, packets, frames) = ColorPipeline::start(self.mode.policy())?;
 
-        let source = spawn(paths, pool, packets)?;
+        let source = spawn(paths, pool, packets, self.mode)?;
 
         self.color_source = Some(source);
 
@@ -92,7 +142,7 @@ impl Replay {
     }
 
     /// Drop counts for the current replay, or the last one if stopped.
-    /// Always zero, because a replay blocks instead of dropping.
+    /// Always zero in [`ReplayMode::Benchmark`].
     pub fn stats(&self) -> DropStats {
         self.color_pipeline
             .as_ref()
@@ -133,7 +183,8 @@ fn scan(dir: &Path) -> error::Result<Vec<(u32, PathBuf)>> {
     Ok(paths)
 }
 
-/// Spawns the replay thread, which sends `paths` into `packets` at 30 fps.
+/// Spawns the replay thread, which sends `paths` into `packets` as `mode`
+/// says.
 ///
 /// The thread runs until the last file or until the pipeline that owns
 /// `packets` stops, so stop the pipeline before joining the returned handle
@@ -142,22 +193,27 @@ fn spawn(
     paths: Vec<(u32, PathBuf)>,
     pool: HostPool,
     packets: Sink<JpegPacket>,
+    mode: ReplayMode,
 ) -> error::Result<JoinHandle<()>> {
     let handle = thread::Builder::new()
         .name("replay".into())
         .spawn(move || {
-            if let Err(e) = run(paths, pool, packets) {
+            if let Err(e) = run(paths, pool, packets, mode) {
                 error!("replay thread failed: {e}");
             }
         })?;
     Ok(handle)
 }
 
-fn run(paths: Vec<(u32, PathBuf)>, pool: HostPool, packets: Sink<JpegPacket>) -> error::Result<()> {
-    let target_fps = 30;
-    let period = Duration::from_secs(1) / target_fps;
+fn run(
+    paths: Vec<(u32, PathBuf)>,
+    pool: HostPool,
+    packets: Sink<JpegPacket>,
+    mode: ReplayMode,
+) -> error::Result<()> {
+    let period = mode.fps().map(|fps| Duration::from_secs(1) / fps);
     let mut next = Instant::now();
-    info!("replaying {} packets at {target_fps} fps", paths.len());
+    info!("replaying {} packets in {mode:?} mode", paths.len());
 
     for (sequence, path) in paths {
         if !packets.is_running() {
@@ -168,16 +224,17 @@ fn run(paths: Vec<(u32, PathBuf)>, pool: HostPool, packets: Sink<JpegPacket>) ->
             break;
         };
 
-        // not dropping packets for replays
-        if packets.push(packet).is_err() {
+        if packets.send(packet, mode.policy()).is_err() {
             debug!("pipeline stopped, stopping replay thread");
             break;
         }
 
-        next += period;
-        if let Some(sleep_time) = next.checked_duration_since(Instant::now()) {
-            debug!("sleeping for {sleep_time:?} to maintain {target_fps} fps");
-            sleep(sleep_time)
+        if let Some(period) = period {
+            next += period;
+            if let Some(sleep_time) = next.checked_duration_since(Instant::now()) {
+                debug!("sleeping for {sleep_time:?} to keep pace");
+                sleep(sleep_time)
+            }
         }
     }
     debug!("replay thread done");

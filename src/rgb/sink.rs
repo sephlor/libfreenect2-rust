@@ -4,7 +4,7 @@ use std::sync::mpsc::{SyncSender, TrySendError};
 use std::thread;
 use std::time::Duration;
 
-use crate::DropCounters;
+use crate::{DropCounters, DropPolicy};
 
 /// The sending half of a one-slot channel between pipeline threads.
 ///
@@ -68,6 +68,15 @@ impl<T> Sink<T> {
                     thread::sleep(Self::RETRY_INTERVAL);
                 }
             }
+        }
+    }
+
+    /// Sends with [`try_push`](Self::try_push) or [`push`](Self::push), as
+    /// `policy` says.
+    pub(crate) fn send(&self, item: T, policy: DropPolicy) -> Result<(), Closed> {
+        match policy {
+            DropPolicy::Drop => self.try_push(item),
+            DropPolicy::Block => self.push(item),
         }
     }
 

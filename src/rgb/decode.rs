@@ -151,10 +151,7 @@ pub(crate) fn run_cpu(
 /// Sends a decoded frame the way the frame policy says. `Err` means stop
 /// decoding: the receiver is gone or the pipeline stopped.
 fn send(frames: &Sink<Frame>, frame: Frame, policy: DropPolicy) -> Result<(), Closed> {
-    let sent = match policy {
-        DropPolicy::Drop => frames.try_push(frame),
-        DropPolicy::Block => frames.push(frame),
-    };
+    let sent = frames.send(frame, policy);
     if sent.is_err() {
         debug!("frame receiver disconnected or pipeline stopped, stopping decoder");
     }
