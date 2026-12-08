@@ -35,6 +35,6 @@ pub use camera_params::ColorCameraParams;
 pub use drop_counters::DropStats;
 pub(crate) use drop_counters::{DropCounters, DropPolicy};
 pub use error::{Error, Result, UsbError};
-pub use frame::{Frame, FrameIntoIter, FrameIter, FrameReceiver, RecvError};
+pub use frame::{Frame, FrameIntoIter, FrameIter, FrameReceiver, FrameTimings, RecvError};
 pub use kinect::{Kinect, KinectInfo, list_kinects};
 pub use replay::{Replay, ReplayMode};

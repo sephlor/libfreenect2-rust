@@ -12,7 +12,7 @@ use log::{error, info};
 use ultralytics_inference::YOLOModel;
 use ultralytics_inference::annotate::AnnotateOptions;
 
-use crate::common::StageTimes;
+use crate::common::metrics::RunMetrics;
 
 fn main() -> ExitCode {
     env_logger::Builder::new()
@@ -33,7 +33,7 @@ fn main() -> ExitCode {
 
 fn run() -> Result<(), Box<dyn Error>> {
     let mut kinect = Kinect::open_default()?;
-    let mut times = StageTimes::new();
+    let mut metrics = RunMetrics::new();
 
     let frames = kinect.start()?;
 
@@ -91,24 +91,23 @@ fn run() -> Result<(), Box<dyn Error>> {
     });
 
     let next_frame = {
-        let times = &mut times;
+        let metrics = &mut metrics;
         move || {
-            let (f, infernce_time) = results_rx.try_recv().map_err(|e| match e {
+            let (f, _) = results_rx.try_recv().map_err(|e| match e {
                 TryRecvError::Empty => RecvError::Empty,
                 TryRecvError::Disconnected => RecvError::Disconnected,
             })?;
             // TODO: merge these
-            times.record(&f);
-            times.record_inference(infernce_time);
+            metrics.record_frame(&f);
             Ok(f)
         }
     };
 
     let render_result = render::run(next_frame, None);
 
-    times.summary();
     kinect.stop()?;
 
+    metrics.print_summary(kinect.stats());
     let _ = inference.join();
 
     kinect.close()?;

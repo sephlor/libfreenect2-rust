@@ -7,7 +7,8 @@ use std::time::Instant;
 use libfreenect2_rust::Kinect;
 use log::error;
 
-use crate::common::{StageTimes, render};
+use crate::common::metrics::RunMetrics;
+use crate::common::render;
 
 fn main() -> ExitCode {
     env_logger::Builder::new()
@@ -37,21 +38,21 @@ fn run() -> Result<(), Box<dyn Error>> {
         deadline = duration.map(|d| Instant::now() + d);
     }
 
-    let mut times = StageTimes::new();
+    let mut metrics = RunMetrics::new();
 
     let frames = kinect.start()?;
 
     let next_frame = || {
         let f = frames.try_recv()?;
-        times.record(&f);
+        metrics.record_frame(&f);
         Ok(f)
     };
 
     let render_result = render::run(next_frame, deadline);
 
-    times.summary();
     kinect.stop()?;
-    println!("stats: {}", kinect.stats());
+
+    metrics.print_summary(kinect.stats());
     kinect.close()?;
 
     render_result

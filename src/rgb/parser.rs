@@ -3,6 +3,8 @@
 //! Output is compressed JPEG bytes, not decoded pixels.
 //!
 //! This is the same thing as RgbPacketStreamParser in libfreenect2.
+use std::time::Instant;
+
 use log::{error, trace, warn};
 
 use crate::host_memory::{HostBuffer, HostPool};
@@ -46,11 +48,12 @@ struct RawRgbPacketFooter {
 pub(crate) struct JpegPacket {
     sequence: u32,
     timestamp: u32,
-    jpeg_data: HostBuffer,
     jpeg_data_length: usize,
+    jpeg_data: HostBuffer,
     exposure: f32,
     gain: f32,
     gamma: f32,
+    completed_at: Instant,
 }
 
 impl JpegPacket {
@@ -78,6 +81,10 @@ impl JpegPacket {
         self.gamma
     }
 
+    pub(crate) fn completed_at(&self) -> Instant {
+        self.completed_at
+    }
+
     pub(crate) fn from_jpeg(pool: &HostPool, sequence: u32, data: &[u8]) -> Option<Self> {
         let mut jpeg_data = match pool.alloc(data.len()) {
             Ok(buffer) => buffer,
@@ -89,15 +96,20 @@ impl JpegPacket {
 
         let _ = jpeg_data.extend_from_slice(data);
 
-        Some(JpegPacket {
+        Some(JpegPacket::new(sequence, jpeg_data))
+    }
+
+    fn new(sequence: u32, jpeg_data: HostBuffer) -> Self {
+        Self {
             sequence,
             timestamp: 0,
+            jpeg_data_length: jpeg_data.len(),
             jpeg_data,
-            jpeg_data_length: data.len(),
             exposure: 0.0,
             gain: 0.0,
             gamma: 0.0,
-        })
+            completed_at: Instant::now(),
+        }
     }
 }
 
@@ -128,15 +140,7 @@ impl RgbStreamParser {
                     warn!("buffer overflow!");
                     return None;
                 }
-                self.packet = Some(JpegPacket {
-                    sequence,
-                    timestamp: 0,
-                    jpeg_data,
-                    jpeg_data_length: 0,
-                    exposure: 0.0,
-                    gain: 0.0,
-                    gamma: 0.0,
-                });
+                self.packet = Some(JpegPacket::new(sequence, jpeg_data));
             }
         } else if let Some(mut packet) = self.packet.take() {
             if let Some(footer) = RawRgbPacketFooter::from_bytes(data) {
@@ -196,6 +200,8 @@ impl RgbStreamParser {
                     packet.exposure = footer.exposure;
                     packet.gain = footer.gain;
                     packet.gamma = footer.gamma;
+                    // overwrite the initial value from new
+                    packet.completed_at = Instant::now();
                     trace!(
                         "found a packet! seq {}, jpeg {} bytes",
                         packet.sequence, packet.jpeg_data_length

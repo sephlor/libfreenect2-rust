@@ -4,6 +4,19 @@ use std::time::{Duration, Instant};
 
 use crate::rgb::JpegPacket;
 
+/// When a frame passed each stage of the library. Taken from the same clock
+/// as [`Instant::now`], so you can compare them with your own timestamps.
+#[derive(Debug, Clone, Copy)]
+#[non_exhaustive]
+pub struct FrameTimings {
+    /// The JPEG packet's footer was parsed and the packet was complete.
+    pub packet_complete: Instant,
+    /// The decode thread started on this packet.
+    pub decode_start: Instant,
+    /// Decoding finished and the pixels were in host memory.
+    pub decode_end: Instant,
+}
+
 /// A decoded color image with the camera metadata from its packet.
 pub struct Frame {
     width: usize,
@@ -14,8 +27,24 @@ pub struct Frame {
     exposure: f32,
     gain: f32,
     gamma: f32,
-    decode_start: Instant,
-    decode_end: Instant,
+    timings: FrameTimings,
+}
+
+impl FrameTimings {
+    /// How long a completed packet waits before decode thread picks it up.
+    pub fn queue_wait(&self) -> Duration {
+        self.decode_start - self.packet_complete
+    }
+
+    /// Calculated decode duration for a frame, including copy to host.
+    pub fn decode(&self) -> Duration {
+        self.decode_end - self.decode_start
+    }
+
+    /// From packet complete to decode end, excluding time spent waiting in the [FrameReceiver](crate::FrameReceiver).
+    pub fn latency(&self) -> Duration {
+        self.decode_end - self.packet_complete
+    }
 }
 
 impl Frame {
@@ -65,19 +94,9 @@ impl Frame {
         self.gamma
     }
 
-    /// When the decode thread started decoding this frame's JPEG.
-    pub fn decode_start(&self) -> Instant {
-        self.decode_start
-    }
-
-    /// When decoding finished and the pixels were in host memory.
-    pub fn decode_end(&self) -> Instant {
-        self.decode_end
-    }
-
-    /// Calculated decode duration for a frame.
-    pub fn decode_duration(&self) -> Duration {
-        self.decode_end - self.decode_start
+    /// When this frame passed each stage of the library.
+    pub fn timings(&self) -> FrameTimings {
+        self.timings
     }
 
     pub(crate) fn new(
@@ -85,8 +104,7 @@ impl Frame {
         width: usize,
         height: usize,
         data: Vec<u8>,
-        decode_start: Instant,
-        decode_end: Instant,
+        timings: FrameTimings,
     ) -> Self {
         Self {
             width,
@@ -97,8 +115,7 @@ impl Frame {
             exposure: packet.exposure(),
             gain: packet.gain(),
             gamma: packet.gamma(),
-            decode_start,
-            decode_end,
+            timings,
         }
     }
 }
@@ -114,6 +131,7 @@ impl fmt::Debug for Frame {
             .field("exposure", &self.exposure)
             .field("gain", &self.gain)
             .field("gamma", &self.gamma)
+            .field("timings", &self.timings)
             .finish()
     }
 }

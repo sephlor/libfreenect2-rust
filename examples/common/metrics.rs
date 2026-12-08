@@ -1,43 +1,74 @@
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
-use libfreenect2_rust::Frame;
+use libfreenect2_rust::{DropStats, Frame};
 
-pub struct StageTimes {
-    pub decode_times: Vec<Duration>,
-    pub inference_times: Vec<Duration>,
+pub struct FrameRecord {
+    sequence: u32,
+    library_timings: libfreenect2_rust::FrameTimings,
+    // time received by app to measure library pipeline latency
+    received_at: Instant,
+    // TODO: other timings from other examples like inference times
 }
 
-impl Default for StageTimes {
+impl FrameRecord {
+    pub fn new(frame: &Frame) -> Self {
+        Self {
+            sequence: frame.sequence(),
+            library_timings: frame.timings(),
+            received_at: Instant::now(),
+        }
+    }
+}
+
+pub struct RunMetrics {
+    records: Vec<FrameRecord>,
+}
+
+impl Default for RunMetrics {
     fn default() -> Self {
         Self::new()
     }
 }
 
-impl StageTimes {
+impl RunMetrics {
     pub fn new() -> Self {
         Self {
-            decode_times: Vec::new(),
-            inference_times: Vec::new(),
+            records: Vec::new(),
         }
     }
-    pub fn record(&mut self, frame: &Frame) {
-        self.decode_times.push(frame.decode_duration());
+    pub fn record_frame(&mut self, frame: &Frame) {
+        self.records.push(FrameRecord::new(frame));
     }
 
-    // TODO: merge these
-    // Each example compiles its own copy of `common`, and only the inference
-    // examples call this.
-    #[allow(dead_code)]
-    pub fn record_inference(&mut self, duration: Duration) {
-        self.inference_times.push(duration);
-    }
+    pub fn print_summary(&mut self, drops: DropStats) {
+        println!("*** metrics summary: ***");
 
-    pub fn summary(&mut self) {
-        println!("***metrics report:***");
+        println!("  {:<20}{:>12}", "packets dropped:", drops.packets);
+        println!("  {:<20}{:>12}", "frames dropped:", drops.frames);
 
-        print_stats("decode", &mut self.decode_times);
-        print_stats("inference", &mut self.inference_times);
+        let missing: u64 = self
+            .records
+            .windows(2)
+            .map(|w| u64::from(w[1].sequence.wrapping_sub(w[0].sequence).saturating_sub(1)))
+            .sum();
+        println!("  {:<20}{:>12}", "missing sequences:", missing);
+
+        print_stages(&self.records);
     }
+}
+
+fn print_stages(rows: &[FrameRecord]) {
+    let stage = |f: fn(&FrameRecord) -> Duration| -> Vec<Duration> { rows.iter().map(f).collect() };
+
+    print_stats(
+        "library latency",
+        &mut stage(|t| t.library_timings.latency()),
+    );
+    print_stats("decode stage", &mut stage(|t| t.library_timings.decode()));
+    print_stats(
+        "e2e",
+        &mut stage(|t| t.received_at - t.library_timings.packet_complete),
+    );
 }
 
 fn print_stats(name: &str, times: &mut [Duration]) {
@@ -53,10 +84,6 @@ fn print_stats(name: &str, times: &mut [Duration]) {
     let max = times[len - 1];
     let p99 = times[(len as f64 * 0.99) as usize];
 
-    let fps = 30.0;
-    let budget = Duration::from_secs_f64(1.0 / fps);
-    let over_budget = times.iter().filter(|d| **d > budget).count();
-
     let ms = |d: Duration| d.as_secs_f64() * 1000.0;
 
     println!("  {:<20}{:>12}", "samples:", len);
@@ -64,5 +91,4 @@ fn print_stats(name: &str, times: &mut [Duration]) {
     println!("  {:<20}{:>9.2} ms", "p99:", ms(p99));
     println!("  {:<20}{:>9.2} ms", "median:", ms(median));
     println!("  {:<20}{:>9.2} ms", "mean:", ms(mean));
-    println!("  {:<20}{:>12}", "frames over budget:", over_budget);
 }

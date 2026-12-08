@@ -9,6 +9,7 @@ use zune_jpeg::zune_core::bytestream::ZCursor;
 use zune_jpeg::zune_core::colorspace::ColorSpace;
 use zune_jpeg::zune_core::options::DecoderOptions;
 
+use crate::frame::FrameTimings;
 #[cfg(feature = "cuda")]
 use crate::nvjpeg::{self, Handle, State};
 use crate::rgb::{Closed, JpegPacket, Sink};
@@ -78,14 +79,13 @@ pub(crate) fn run_gpu(
         output.copy_to_host(&stream, &mut data)?;
 
         let decode_end = Instant::now();
-        let frame = Frame::new(
-            &packet,
-            info.width,
-            info.height,
-            data,
+        let timings = FrameTimings {
+            packet_complete: packet.completed_at(),
             decode_start,
             decode_end,
-        );
+        };
+
+        let frame = Frame::new(&packet, info.width, info.height, data, timings);
 
         if send(&frames, frame, policy).is_err() {
             break;
@@ -132,13 +132,18 @@ pub(crate) fn run_cpu(
         );
 
         let decode_end = Instant::now();
+        let timings = FrameTimings {
+            packet_complete: packet.completed_at(),
+            decode_start,
+            decode_end,
+        };
+
         let frame = Frame::new(
             &packet,
             usize::from(info.width),
             usize::from(info.height),
             pixels,
-            decode_start,
-            decode_end,
+            timings,
         );
 
         if send(&frames, frame, policy).is_err() {

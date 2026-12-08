@@ -4,8 +4,6 @@ pub mod render;
 use std::path::PathBuf;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-pub use metrics::StageTimes;
-
 /// If the example was run with `record` (`cargo run --example <name> record`),
 /// a new directory for this run: `output/recordings/<unix seconds>`.
 #[allow(dead_code)] // not every example records

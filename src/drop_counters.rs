@@ -5,6 +5,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 pub(crate) struct DropCounters {
     packets: AtomicU64,
     frames: AtomicU64,
+    // TODO: add packet and/or decode error fields also?
 }
 
 impl DropCounters {
