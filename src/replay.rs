@@ -7,7 +7,7 @@ use log::{debug, error, info, warn};
 
 use crate::host_memory::HostPool;
 use crate::rgb::{ColorPipeline, JpegPacket, Sink};
-use crate::{DropPolicy, StreamStats, Error, FrameReceiver, error};
+use crate::{DropPolicy, Error, FrameReceiver, StreamStats, error};
 
 /// How fast a [`Replay`] sends packets, and what it does when a later stage
 /// is still busy.

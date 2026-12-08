@@ -5,7 +5,7 @@ use std::thread::{self, JoinHandle};
 use log::error;
 
 use crate::rgb::{JpegPacket, Sink, decode};
-use crate::{DropPolicy, StreamStats, Error, FrameReceiver, StreamCounters, error};
+use crate::{DropPolicy, Error, FrameReceiver, StreamCounters, StreamStats, error};
 
 #[derive(Debug)]
 pub(crate) struct ColorPipeline {

@@ -12,7 +12,7 @@ use log::{error, info};
 use ultralytics_inference::YOLOModel;
 use ultralytics_inference::annotate::AnnotateOptions;
 
-use crate::common::metrics::RunMetrics;
+use crate::common::metrics::{PoseStages, RunMetrics};
 
 fn main() -> ExitCode {
     env_logger::Builder::new()
@@ -47,12 +47,12 @@ fn run() -> Result<(), Box<dyn Error>> {
 
     let frames = kinect.start()?;
 
-    let (results_tx, results_rx) = std::sync::mpsc::sync_channel::<(Frame, Duration)>(1);
+    let (results_tx, results_rx) = std::sync::mpsc::sync_channel::<(Frame, PoseStages)>(1);
 
     let inference = std::thread::spawn({
         move || {
             for mut frame in frames {
-                let inference_start = Instant::now();
+                let pose_start = Instant::now();
                 // Convert to DynamicImage
                 let rgb = image::RgbImage::from_raw(
                     frame.width() as u32,
@@ -79,11 +79,18 @@ fn run() -> Result<(), Box<dyn Error>> {
                 let annotated = result.into_rgb8().into_raw();
                 frame.data_mut().copy_from_slice(annotated.as_bytes());
 
-                // TODO: actually includes drawing also
-                let inference_time = inference_start.elapsed();
+                // includes annotating also
+                let pose_total = pose_start.elapsed();
+                let speed = &results[0].speed;
+                let pose = PoseStages::new(
+                    ms_to_duration(speed.preprocess),
+                    ms_to_duration(speed.inference),
+                    ms_to_duration(speed.postprocess),
+                    pose_total,
+                );
 
                 // send on final images to render
-                if results_tx.send((frame, inference_time)).is_err() {
+                if results_tx.send((frame, pose)).is_err() {
                     break;
                 }
             }
@@ -93,12 +100,11 @@ fn run() -> Result<(), Box<dyn Error>> {
     let next_frame = {
         let metrics = &mut metrics;
         move || {
-            let (f, _) = results_rx.try_recv().map_err(|e| match e {
+            let (f, pose) = results_rx.try_recv().map_err(|e| match e {
                 TryRecvError::Empty => RecvError::Empty,
                 TryRecvError::Disconnected => RecvError::Disconnected,
             })?;
-            // TODO: merge these
-            metrics.record_frame(&f);
+            metrics.record_frame(&f, Some(pose));
             Ok(f)
         }
     };
@@ -113,4 +119,8 @@ fn run() -> Result<(), Box<dyn Error>> {
     kinect.close()?;
 
     render_result
+}
+
+fn ms_to_duration(ms: Option<f64>) -> Option<Duration> {
+    ms.map(|ms| Duration::from_secs_f64(ms / 1000.0))
 }

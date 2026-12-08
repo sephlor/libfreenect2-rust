@@ -8,7 +8,8 @@ use std::process::ExitCode;
 use libfreenect2_rust::Replay;
 use log::{error, info};
 
-use crate::common::{metrics::RunMetrics, render};
+use crate::common::metrics::RunMetrics;
+use crate::common::render;
 
 fn main() -> ExitCode {
     env_logger::Builder::new()
@@ -49,7 +50,7 @@ fn run() -> Result<(), Box<dyn Error>> {
 
     let next_frame = || {
         let f = frames.try_recv()?;
-        metrics.record_frame(&f);
+        metrics.record_frame(&f, None);
         Ok(f)
     };
 

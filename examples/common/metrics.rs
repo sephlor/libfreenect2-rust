@@ -2,32 +2,51 @@ use std::time::{Duration, Instant};
 
 use libfreenect2_rust::{Frame, StreamStats};
 
+pub struct PoseStages {
+    preprocess: Option<Duration>,
+    inference: Option<Duration>,
+    postprocess: Option<Duration>,
+    total: Duration,
+}
+
+impl PoseStages {
+    #[allow(dead_code)] // only the pose examples record pose stages
+    pub fn new(
+        preprocess: Option<Duration>,
+        inference: Option<Duration>,
+        postprocess: Option<Duration>,
+        total: Duration,
+    ) -> Self {
+        Self {
+            preprocess,
+            inference,
+            postprocess,
+            total,
+        }
+    }
+}
+
 pub struct FrameRecord {
     sequence: u32,
     library_timings: libfreenect2_rust::FrameTimings,
-    // time received by app to measure library pipeline latency
+    pose: Option<PoseStages>,
     received_at: Instant,
-    // TODO: other timings from other examples like inference times
 }
 
 impl FrameRecord {
-    pub fn new(frame: &Frame) -> Self {
+    pub fn new(frame: &Frame, pose: Option<PoseStages>) -> Self {
         Self {
             sequence: frame.sequence(),
             library_timings: frame.timings(),
+            pose,
             received_at: Instant::now(),
         }
     }
 }
 
+#[derive(Default)]
 pub struct RunMetrics {
     records: Vec<FrameRecord>,
-}
-
-impl Default for RunMetrics {
-    fn default() -> Self {
-        Self::new()
-    }
 }
 
 impl RunMetrics {
@@ -36,16 +55,14 @@ impl RunMetrics {
             records: Vec::new(),
         }
     }
-    pub fn record_frame(&mut self, frame: &Frame) {
-        self.records.push(FrameRecord::new(frame));
+    pub fn record_frame(&mut self, frame: &Frame, pose: Option<PoseStages>) {
+        self.records.push(FrameRecord::new(frame, pose));
     }
 
-    pub fn print_summary(&mut self, drops: StreamStats) {
+    pub fn print_summary(&self, stats: StreamStats) {
         println!("*** metrics summary: ***");
 
-        // println!("  {:<20}{:>12}", "packets dropped:", drops.packets_dropped);
-        // println!("  {:<20}{:>12}", "frames dropped:", drops.frames_dropped);
-        println!("stream stats: {} ", drops);
+        println!("stream stats: {} ", stats);
 
         let missing: u64 = self
             .records
@@ -61,11 +78,31 @@ impl RunMetrics {
 fn print_stages(rows: &[FrameRecord]) {
     let stage = |f: fn(&FrameRecord) -> Duration| -> Vec<Duration> { rows.iter().map(f).collect() };
 
+    let optional_stage = |f: fn(&FrameRecord) -> Option<Duration>| -> Vec<Duration> {
+        rows.iter().filter_map(f).collect()
+    };
+
     print_stats(
         "library latency",
         &mut stage(|t| t.library_timings.latency()),
     );
     print_stats("decode stage", &mut stage(|t| t.library_timings.decode()));
+    print_stats(
+        "pose preprocess",
+        &mut optional_stage(|t| t.pose.as_ref()?.preprocess),
+    );
+    print_stats(
+        "pose inference",
+        &mut optional_stage(|t| t.pose.as_ref()?.inference),
+    );
+    print_stats(
+        "pose postprocess",
+        &mut optional_stage(|t| t.pose.as_ref()?.postprocess),
+    );
+    print_stats(
+        "pose stage totals",
+        &mut optional_stage(|t| t.pose.as_ref().map(|p| p.total)),
+    );
     print_stats(
         "e2e",
         &mut stage(|t| t.received_at - t.library_timings.packet_complete),

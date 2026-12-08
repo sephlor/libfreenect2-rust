@@ -44,7 +44,7 @@ fn run() -> Result<(), Box<dyn Error>> {
 
     let next_frame = || {
         let f = frames.try_recv()?;
-        metrics.record_frame(&f);
+        metrics.record_frame(&f, None);
         Ok(f)
     };
 
