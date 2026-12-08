@@ -1,3 +1,4 @@
+use std::path::PathBuf;
 use std::thread::{JoinHandle, sleep};
 use std::time::Duration;
 
@@ -10,6 +11,7 @@ use crate::host_memory::HostPool;
 use crate::protocol::{Command, CommandTransaction, response};
 use crate::rgb::{ColorPipeline, JpegPacket, Sink};
 use crate::usb::bulk_stream;
+use crate::usb::recorder::Recorder;
 use crate::usb::{self, DeviceHandle};
 use crate::{DropPolicy, DropStats, FrameReceiver};
 
@@ -56,6 +58,7 @@ pub struct Kinect {
     pool: Option<HostPool>,
     color_camera_params: Option<ColorCameraParams>,
     last_stats: DropStats,
+    record_dir: Option<PathBuf>,
 }
 
 impl Kinect {
@@ -151,7 +154,16 @@ impl Kinect {
             pool: None,
             color_camera_params,
             last_stats: DropStats::default(),
+            record_dir: None,
         })
+    }
+
+    /// Dev tool: saves the raw color packets of the next [`start`](Self::start)
+    /// to `dir` for [`Replay`](crate::Replay). Applies to that one start only.
+    /// The start fails if `dir` already has files.
+    #[doc(hidden)]
+    pub fn record_to(&mut self, dir: impl Into<PathBuf>) {
+        self.record_dir = Some(dir.into());
     }
 
     /// Starts the color stream and returns the receiver for its frames.
@@ -185,12 +197,20 @@ impl Kinect {
     }
 
     fn start_rgb(&mut self, pool: HostPool, packets: Sink<JpegPacket>) -> error::Result<()> {
+        // before the device starts, so a bad directory leaves nothing to tear down
+        let recorder = self.record_dir.take().map(Recorder::start).transpose()?;
+
         // means teardown required
         self.state = State::Streaming;
 
         self.start_protocol()?;
 
-        let source = bulk_stream::spawn(self.usb.control_and_rgb_interface(), pool, packets)?;
+        let source = bulk_stream::spawn(
+            self.usb.control_and_rgb_interface(),
+            pool,
+            packets,
+            recorder,
+        )?;
         self.color_source = Some(source);
 
         Ok(())

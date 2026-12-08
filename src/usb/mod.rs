@@ -3,6 +3,7 @@
 pub(crate) mod bulk_stream;
 mod control;
 mod device;
+pub(crate) mod recorder;
 
 use std::time::Duration;
 

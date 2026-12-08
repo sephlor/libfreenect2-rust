@@ -2,7 +2,7 @@ mod common;
 
 use std::error::Error;
 use std::process::ExitCode;
-use std::time::{Duration, Instant};
+use std::time::Instant;
 
 use libfreenect2_rust::Kinect;
 use log::error;
@@ -27,6 +27,16 @@ fn main() -> ExitCode {
 
 fn run() -> Result<(), Box<dyn Error>> {
     let mut kinect = Kinect::open_default()?;
+
+    // Useful for recording frames for replay later without a device or for benchmarking.
+    // Example usage, records 30 seconds:
+    // cargo run --example view_rgb record 30
+    let mut deadline = None;
+    if let Some((dir, duration)) = common::record_args() {
+        kinect.record_to(dir);
+        deadline = duration.map(|d| Instant::now() + d);
+    }
+
     let mut times = StageTimes::new();
 
     let frames = kinect.start()?;
@@ -37,9 +47,7 @@ fn run() -> Result<(), Box<dyn Error>> {
         Ok(f)
     };
 
-    let _deadline = Some(Instant::now() + Duration::new(30, 0));
-
-    let render_result = render::run(next_frame, None);
+    let render_result = render::run(next_frame, deadline);
 
     times.summary();
     kinect.stop()?;

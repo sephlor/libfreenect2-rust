@@ -9,6 +9,7 @@ use crate::error;
 use crate::host_memory::HostPool;
 use crate::rgb::{JpegPacket, RgbStreamParser, Sink};
 use crate::usb::TIMEOUT;
+use crate::usb::recorder::Recorder;
 
 const EP_IN: u8 = 0x83;
 // Try tuning these with env variables later. Remember it must be a multiple of endpoint.max_packet_size()
@@ -16,7 +17,8 @@ const XFER_SIZE: usize = 0x4000;
 const NUM_XFERS: usize = 20;
 
 /// Claims the rgb endpoint, queues transfers, and spawns the usb thread that
-/// parses them into packets.
+/// parses them into packets. With a `recorder`, every packet is also saved
+/// to disk.
 ///
 /// The thread runs until the pipeline that owns `packets` stops, so stop the
 /// pipeline before joining the returned handle or the join blocks.
@@ -24,6 +26,7 @@ pub(crate) fn spawn(
     interface: &Interface,
     pool: HostPool,
     packets: Sink<JpegPacket>,
+    recorder: Option<Recorder>,
 ) -> error::Result<JoinHandle<()>> {
     let parser = RgbStreamParser::new(pool);
     let mut endpoint = interface.endpoint::<Bulk, In>(EP_IN)?;
@@ -35,12 +38,18 @@ pub(crate) fn spawn(
 
     let handle = thread::Builder::new()
         .name("usb".into())
-        .spawn(move || run(endpoint, parser, packets))?;
+        .spawn(move || run(endpoint, parser, packets, recorder))?;
 
     Ok(handle)
 }
 
-fn run(mut endpoint: Endpoint<Bulk, In>, mut parser: RgbStreamParser, packets: Sink<JpegPacket>) {
+/// `recorder` is dropped when this returns, which finishes its writes.
+fn run(
+    mut endpoint: Endpoint<Bulk, In>,
+    mut parser: RgbStreamParser,
+    packets: Sink<JpegPacket>,
+    recorder: Option<Recorder>,
+) {
     let mut bytes = 0;
     let mut window_start = Instant::now();
 
@@ -53,13 +62,9 @@ fn run(mut endpoint: Endpoint<Bulk, In>, mut parser: RgbStreamParser, packets: S
         match completion.status {
             Ok(()) => {
                 if let Some(packet) = parser.parse_packets(&completion.buffer) {
-                    /* write output here, comment out when not in use
-                    // maybe save timestamp also
-                    let _ = write(
-                        format!("output/complete_packets/packet_{}.jpeg", packet.sequence()),
-                        packet.jpeg_data(),
-                    );
-                    // */
+                    if let Some(recorder) = &recorder {
+                        recorder.save(&packet);
+                    }
                     // a live stream can't wait, so drop if the decoder is busy
                     if packets.try_push(packet).is_err() {
                         debug!("decoder disconnected, stopping usb thread");
