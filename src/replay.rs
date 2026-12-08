@@ -7,7 +7,7 @@ use log::{debug, error, info, warn};
 
 use crate::host_memory::HostPool;
 use crate::rgb::{ColorPipeline, JpegPacket, Sink};
-use crate::{DropPolicy, DropStats, Error, FrameReceiver, error};
+use crate::{DropPolicy, StreamStats, Error, FrameReceiver, error};
 
 /// How fast a [`Replay`] sends packets, and what it does when a later stage
 /// is still busy.
@@ -54,7 +54,7 @@ pub struct Replay {
     pool: Option<HostPool>,
     color_pipeline: Option<ColorPipeline>,
     color_source: Option<JoinHandle<()>>,
-    last_stats: DropStats,
+    last_stats: StreamStats,
 }
 
 impl Default for Replay {
@@ -75,7 +75,7 @@ impl Replay {
             pool: None,
             color_pipeline: None,
             color_source: None,
-            last_stats: DropStats::default(),
+            last_stats: StreamStats::default(),
         }
     }
 
@@ -144,7 +144,7 @@ impl Replay {
 
     /// Drop counts for the current replay, or the last one if stopped.
     /// Always zero in [`ReplayMode::Benchmark`].
-    pub fn stats(&self) -> DropStats {
+    pub fn stats(&self) -> StreamStats {
         self.color_pipeline
             .as_ref()
             .map_or(self.last_stats, ColorPipeline::stats)

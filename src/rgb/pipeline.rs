@@ -5,12 +5,12 @@ use std::thread::{self, JoinHandle};
 use log::error;
 
 use crate::rgb::{JpegPacket, Sink, decode};
-use crate::{DropCounters, DropPolicy, DropStats, Error, FrameReceiver, error};
+use crate::{DropPolicy, StreamStats, Error, FrameReceiver, StreamCounters, error};
 
 #[derive(Debug)]
 pub(crate) struct ColorPipeline {
     running: Arc<AtomicBool>,
-    counters: Arc<DropCounters>,
+    counters: Arc<StreamCounters>,
     decoder: JoinHandle<()>,
 }
 
@@ -25,7 +25,7 @@ impl ColorPipeline {
         frame_policy: DropPolicy,
     ) -> error::Result<(Self, Sink<JpegPacket>, FrameReceiver)> {
         let running = Arc::new(AtomicBool::new(true));
-        let counters = Arc::new(DropCounters::default());
+        let counters = Arc::new(StreamCounters::default());
 
         let (packet_tx, packet_rx) = mpsc::sync_channel::<JpegPacket>(1);
         let (frame_tx, frame_rx) = mpsc::sync_channel(1);
@@ -40,13 +40,15 @@ impl ColorPipeline {
             packet_tx,
             running.clone(),
             counters.clone(),
-            DropCounters::packet_dropped,
+            StreamCounters::packet_completed,
+            StreamCounters::packet_dropped,
         );
         let frames = Sink::new(
             frame_tx,
             running.clone(),
             counters.clone(),
-            DropCounters::frame_dropped,
+            StreamCounters::frame_decoded,
+            StreamCounters::frame_dropped,
         );
 
         let decoder = thread::Builder::new()
@@ -73,11 +75,11 @@ impl ColorPipeline {
         ))
     }
 
-    pub(crate) fn stats(&self) -> DropStats {
+    pub(crate) fn stats(&self) -> StreamStats {
         self.counters.snapshot()
     }
 
-    pub(crate) fn stop(self) -> DropStats {
+    pub(crate) fn stop(self) -> StreamStats {
         self.running.store(false, Ordering::Relaxed);
         if self.decoder.join().is_err() {
             error!("decode thread panicked");

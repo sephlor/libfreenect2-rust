@@ -35,8 +35,6 @@ fn run() -> Result<(), Box<dyn Error>> {
     let mut kinect = Kinect::open_default()?;
     let mut metrics = RunMetrics::new();
 
-    let frames = kinect.start()?;
-
     let model_path = match std::env::args_os().nth(1) {
         Some(path) => std::path::PathBuf::from(path),
         None => std::env::home_dir()
@@ -46,6 +44,8 @@ fn run() -> Result<(), Box<dyn Error>> {
     let mut model = YOLOModel::load(&model_path)?;
 
     info!("inference on: {}", model.execution_provider());
+
+    let frames = kinect.start()?;
 
     let (results_tx, results_rx) = std::sync::mpsc::sync_channel::<(Frame, Duration)>(1);
 

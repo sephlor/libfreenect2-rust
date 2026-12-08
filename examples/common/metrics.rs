@@ -1,6 +1,6 @@
 use std::time::{Duration, Instant};
 
-use libfreenect2_rust::{DropStats, Frame};
+use libfreenect2_rust::{Frame, StreamStats};
 
 pub struct FrameRecord {
     sequence: u32,
@@ -40,11 +40,12 @@ impl RunMetrics {
         self.records.push(FrameRecord::new(frame));
     }
 
-    pub fn print_summary(&mut self, drops: DropStats) {
+    pub fn print_summary(&mut self, drops: StreamStats) {
         println!("*** metrics summary: ***");
 
-        println!("  {:<20}{:>12}", "packets dropped:", drops.packets);
-        println!("  {:<20}{:>12}", "frames dropped:", drops.frames);
+        // println!("  {:<20}{:>12}", "packets dropped:", drops.packets_dropped);
+        // println!("  {:<20}{:>12}", "frames dropped:", drops.frames_dropped);
+        println!("stream stats: {} ", drops);
 
         let missing: u64 = self
             .records

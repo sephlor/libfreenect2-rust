@@ -12,7 +12,7 @@ use crate::protocol::{Command, CommandTransaction, response};
 use crate::rgb::{ColorPipeline, JpegPacket, Sink};
 use crate::usb::recorder::Recorder;
 use crate::usb::{self, DeviceHandle, bulk_stream};
-use crate::{DropPolicy, DropStats, FrameReceiver};
+use crate::{DropPolicy, FrameReceiver, StreamStats};
 
 /// A connected Kinect that hasn't been opened, from [`list_kinects`].
 #[derive(Debug, Clone)]
@@ -56,7 +56,7 @@ pub struct Kinect {
     color_pipeline: Option<ColorPipeline>,
     pool: Option<HostPool>,
     color_camera_params: Option<ColorCameraParams>,
-    last_stats: DropStats,
+    last_stats: StreamStats,
     record_dir: Option<PathBuf>,
 }
 
@@ -152,7 +152,7 @@ impl Kinect {
             color_pipeline: None,
             pool: None,
             color_camera_params,
-            last_stats: DropStats::default(),
+            last_stats: StreamStats::default(),
             record_dir: None,
         })
     }
@@ -352,7 +352,7 @@ impl Kinect {
 
     /// Drop counts for the current stream, or the last one if stopped.
     /// Zero before the first [`start`](Self::start), and reset on each start.
-    pub fn stats(&self) -> DropStats {
+    pub fn stats(&self) -> StreamStats {
         self.color_pipeline
             .as_ref()
             .map_or(self.last_stats, ColorPipeline::stats)

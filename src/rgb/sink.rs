@@ -4,16 +4,17 @@ use std::sync::mpsc::{SyncSender, TrySendError};
 use std::thread;
 use std::time::Duration;
 
-use crate::{DropCounters, DropPolicy};
+use crate::{DropPolicy, StreamCounters};
 
 /// The sending half of a one-slot channel between pipeline threads.
 ///
-/// Counts drops, and stops blocking once the pipeline stops.
+/// Counts items and drops, and stops blocking once the pipeline stops.
 pub(crate) struct Sink<T> {
     tx: SyncSender<T>,
     running: Arc<AtomicBool>,
-    counters: Arc<DropCounters>,
-    on_drop: fn(&DropCounters),
+    counters: Arc<StreamCounters>,
+    on_item: fn(&StreamCounters),
+    on_drop: fn(&StreamCounters),
 }
 
 /// The receiver is gone or the pipeline stopped. The caller should stop
@@ -24,18 +25,22 @@ pub(crate) struct Closed;
 impl<T> Sink<T> {
     const RETRY_INTERVAL: Duration = Duration::from_millis(1);
 
-    /// `on_drop` picks the counter that [`try_push`](Self::try_push)
-    /// increments, such as [`DropCounters::frame_dropped`].
+    /// `on_item` picks the counter incremented for every item sent or
+    /// dropped, such as [`StreamCounters::frame_decoded`]. `on_drop` picks
+    /// the one [`try_push`](Self::try_push) increments when it drops, such
+    /// as [`StreamCounters::frame_dropped`].
     pub(crate) fn new(
         tx: SyncSender<T>,
         running: Arc<AtomicBool>,
-        counters: Arc<DropCounters>,
-        on_drop: fn(&DropCounters),
+        counters: Arc<StreamCounters>,
+        on_item: fn(&StreamCounters),
+        on_drop: fn(&StreamCounters),
     ) -> Self {
         Self {
             tx,
             running,
             counters,
+            on_item,
             on_drop,
         }
     }
@@ -44,8 +49,12 @@ impl<T> Sink<T> {
     /// Never blocks.
     pub(crate) fn try_push(&self, item: T) -> Result<(), Closed> {
         match self.tx.try_send(item) {
-            Ok(()) => Ok(()),
+            Ok(()) => {
+                (self.on_item)(&self.counters);
+                Ok(())
+            }
             Err(TrySendError::Full(_)) => {
+                (self.on_item)(&self.counters);
                 (self.on_drop)(&self.counters);
                 Ok(())
             }
@@ -58,7 +67,10 @@ impl<T> Sink<T> {
         let mut item = item;
         loop {
             match self.tx.try_send(item) {
-                Ok(()) => return Ok(()),
+                Ok(()) => {
+                    (self.on_item)(&self.counters);
+                    return Ok(());
+                }
                 Err(TrySendError::Disconnected(_)) => return Err(Closed),
                 Err(TrySendError::Full(returned)) => {
                     if !self.running.load(Ordering::Relaxed) {
@@ -98,16 +110,17 @@ mod tests {
         Sink<u32>,
         mpsc::Receiver<u32>,
         Arc<AtomicBool>,
-        Arc<DropCounters>,
+        Arc<StreamCounters>,
     ) {
         let (tx, rx) = mpsc::sync_channel(1);
         let running = Arc::new(AtomicBool::new(true));
-        let counters = Arc::new(DropCounters::default());
+        let counters = Arc::new(StreamCounters::default());
         let sink = Sink::new(
             tx,
             running.clone(),
             counters.clone(),
-            DropCounters::frame_dropped,
+            StreamCounters::frame_decoded,
+            StreamCounters::frame_dropped,
         );
         (sink, rx, running, counters)
     }
@@ -117,8 +130,9 @@ mod tests {
         let (sink, rx, _running, counters) = sink();
         assert_eq!(sink.try_push(1), Ok(()));
         assert_eq!(sink.try_push(2), Ok(()));
-        assert_eq!(counters.snapshot().frames, 1);
-        assert_eq!(counters.snapshot().packets, 0);
+        assert_eq!(counters.snapshot().frames_decoded, 2);
+        assert_eq!(counters.snapshot().frames_dropped, 1);
+        assert_eq!(counters.snapshot().packets_dropped, 0);
         assert_eq!(rx.try_recv(), Ok(1));
     }
 
@@ -132,7 +146,7 @@ mod tests {
         });
         sink.push(2).unwrap();
         assert_eq!(reader.join().unwrap(), (1, 2));
-        assert_eq!(counters.snapshot().frames, 0);
+        assert_eq!(counters.snapshot().frames_dropped, 0);
     }
 
     #[test]
