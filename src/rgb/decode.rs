@@ -83,6 +83,8 @@ pub(crate) fn run_gpu(
             packet_complete: packet.completed_at(),
             decode_start,
             decode_end,
+            // replaced when the app takes the frame from the FrameReceiver
+            taken: decode_end,
         };
 
         let frame = Frame::new(&packet, info.width, info.height, data, timings);
@@ -136,6 +138,8 @@ pub(crate) fn run_cpu(
             packet_complete: packet.completed_at(),
             decode_start,
             decode_end,
+            // replaced when the app takes the frame from the FrameReceiver
+            taken: decode_end,
         };
 
         let frame = Frame::new(

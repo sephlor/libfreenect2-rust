@@ -15,6 +15,8 @@ pub struct FrameTimings {
     pub decode_start: Instant,
     /// Decoding finished and the pixels were in host memory.
     pub decode_end: Instant,
+    /// The app took the frame from the [`FrameReceiver`].
+    pub taken: Instant,
 }
 
 /// A decoded color image with the camera metadata from its packet.
@@ -32,7 +34,7 @@ pub struct Frame {
 
 impl FrameTimings {
     /// How long a completed packet waits before decode thread picks it up.
-    pub fn queue_wait(&self) -> Duration {
+    pub fn packet_wait(&self) -> Duration {
         self.decode_start - self.packet_complete
     }
 
@@ -44,6 +46,11 @@ impl FrameTimings {
     /// From packet complete to decode end, excluding time spent waiting in the [FrameReceiver](crate::FrameReceiver).
     pub fn latency(&self) -> Duration {
         self.decode_end - self.packet_complete
+    }
+
+    /// How long a decoded frame waited in the [`FrameReceiver`] before the app took it.
+    pub fn frame_wait(&self) -> Duration {
+        self.taken - self.decode_end
     }
 }
 
@@ -118,6 +125,12 @@ impl Frame {
             timings,
         }
     }
+
+    /// Stamps [`FrameTimings::taken`] as the frame leaves the [`FrameReceiver`].
+    fn mark_taken(mut self) -> Self {
+        self.timings.taken = Instant::now();
+        self
+    }
 }
 
 impl fmt::Debug for Frame {
@@ -173,23 +186,32 @@ impl FrameReceiver {
 
     /// Blocks until a frame arrives or the stream ends.
     pub fn recv(&self) -> Result<Frame, RecvError> {
-        self.frames.recv().map_err(|_| RecvError::Disconnected)
+        self.frames
+            .recv()
+            .map(Frame::mark_taken)
+            .map_err(|_| RecvError::Disconnected)
     }
 
     /// Like [`recv`](Self::recv), but gives up after `timeout`.
     pub fn recv_timeout(&self, timeout: Duration) -> Result<Frame, RecvError> {
-        self.frames.recv_timeout(timeout).map_err(|e| match e {
-            RecvTimeoutError::Timeout => RecvError::Empty,
-            RecvTimeoutError::Disconnected => RecvError::Disconnected,
-        })
+        self.frames
+            .recv_timeout(timeout)
+            .map(Frame::mark_taken)
+            .map_err(|e| match e {
+                RecvTimeoutError::Timeout => RecvError::Empty,
+                RecvTimeoutError::Disconnected => RecvError::Disconnected,
+            })
     }
 
     /// Returns a frame if one is ready, without blocking.
     pub fn try_recv(&self) -> Result<Frame, RecvError> {
-        self.frames.try_recv().map_err(|e| match e {
-            TryRecvError::Empty => RecvError::Empty,
-            TryRecvError::Disconnected => RecvError::Disconnected,
-        })
+        self.frames
+            .try_recv()
+            .map(Frame::mark_taken)
+            .map_err(|e| match e {
+                TryRecvError::Empty => RecvError::Empty,
+                TryRecvError::Disconnected => RecvError::Disconnected,
+            })
     }
 
     /// Iterates over frames, blocking for each one, until the stream ends.
@@ -225,7 +247,7 @@ impl Iterator for FrameIter<'_> {
     type Item = Frame;
 
     fn next(&mut self) -> Option<Frame> {
-        self.0.next()
+        self.0.next().map(Frame::mark_taken)
     }
 }
 
@@ -237,6 +259,6 @@ impl Iterator for FrameIntoIter {
     type Item = Frame;
 
     fn next(&mut self) -> Option<Frame> {
-        self.0.next()
+        self.0.next().map(Frame::mark_taken)
     }
 }

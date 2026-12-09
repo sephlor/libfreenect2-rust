@@ -30,7 +30,8 @@ pub struct FrameRecord {
     sequence: u32,
     library_timings: libfreenect2_rust::FrameTimings,
     pose: Option<PoseStages>,
-    received_at: Instant,
+    /// When the app finished with the frame and recorded it.
+    recorded_at: Instant,
 }
 
 impl FrameRecord {
@@ -39,7 +40,7 @@ impl FrameRecord {
             sequence: frame.sequence(),
             library_timings: frame.timings(),
             pose,
-            received_at: Instant::now(),
+            recorded_at: Instant::now(),
         }
     }
 }
@@ -60,16 +61,23 @@ impl RunMetrics {
     }
 
     pub fn print_summary(&self, stats: StreamStats) {
-        println!("*** metrics summary: ***");
+        println!("metrics summary:");
 
-        println!("stream stats: {} ", stats);
+        println!("{stats}");
 
         let missing: u64 = self
             .records
             .windows(2)
             .map(|w| u64::from(w[1].sequence.wrapping_sub(w[0].sequence).saturating_sub(1)))
             .sum();
-        println!("  {:<20}{:>12}", "missing sequences:", missing);
+        // println!("missing sequences: {missing}");
+
+        // Whatever the two handoffs don't explain never became a complete packet.
+        let lost = missing
+            .saturating_sub(stats.packets_dropped)
+            .saturating_sub(stats.frames_dropped);
+        println!("  lost before parsing: {lost}");
+        println!();
 
         print_stages(&self.records);
     }
@@ -82,11 +90,18 @@ fn print_stages(rows: &[FrameRecord]) {
         rows.iter().filter_map(f).collect()
     };
 
-    print_stats(
-        "library latency",
-        &mut stage(|t| t.library_timings.latency()),
+    println!(
+        "  {:<20}{:>8}{:>9}{:>9}{:>9}{:>9}  (ms)",
+        "stage", "samples", "mean", "median", "p99", "max"
     );
-    print_stats("decode stage", &mut stage(|t| t.library_timings.decode()));
+    // Should be close to zero anyway
+    // print_stats(
+    //     "packet wait",
+    //     &mut stage(|t| t.library_timings.packet_wait()),
+    // );
+    print_stats("decode", &mut stage(|t| t.library_timings.decode()));
+    print_stats("library total", &mut stage(|t| t.library_timings.latency()));
+    print_stats("frame wait", &mut stage(|t| t.library_timings.frame_wait()));
     print_stats(
         "pose preprocess",
         &mut optional_stage(|t| t.pose.as_ref()?.preprocess),
@@ -100,21 +115,20 @@ fn print_stages(rows: &[FrameRecord]) {
         &mut optional_stage(|t| t.pose.as_ref()?.postprocess),
     );
     print_stats(
-        "pose stage totals",
+        "pose thread total",
         &mut optional_stage(|t| t.pose.as_ref().map(|p| p.total)),
     );
     print_stats(
         "e2e",
-        &mut stage(|t| t.received_at - t.library_timings.packet_complete),
+        &mut stage(|t| t.recorded_at - t.library_timings.packet_complete),
     );
 }
 
+/// Prints one table row for a stage; stages with no samples are skipped.
 fn print_stats(name: &str, times: &mut [Duration]) {
     if times.is_empty() {
-        println!("{name}: no samples");
         return;
     }
-    println!("{} metrics:", name);
     times.sort();
     let len = times.len();
     let mean = times.iter().sum::<Duration>() / len as u32;
@@ -124,9 +138,13 @@ fn print_stats(name: &str, times: &mut [Duration]) {
 
     let ms = |d: Duration| d.as_secs_f64() * 1000.0;
 
-    println!("  {:<20}{:>12}", "samples:", len);
-    println!("  {:<20}{:>9.2} ms", "max:", ms(max));
-    println!("  {:<20}{:>9.2} ms", "p99:", ms(p99));
-    println!("  {:<20}{:>9.2} ms", "median:", ms(median));
-    println!("  {:<20}{:>9.2} ms", "mean:", ms(mean));
+    println!(
+        "  {:<20}{:>8}{:>9.2}{:>9.2}{:>9.2}{:>9.2}",
+        name,
+        len,
+        ms(mean),
+        ms(median),
+        ms(p99),
+        ms(max)
+    );
 }

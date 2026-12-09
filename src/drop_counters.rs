@@ -45,7 +45,7 @@ pub struct StreamStats {
     /// Complete JPEG packets handed to the decoder, including dropped ones.
     pub packets_completed: u64,
     /// Complete JPEG packets dropped before decoding, because the decode
-    /// thread was still busy with the previous one.
+    /// thread was busy and another packet was already waiting for it.
     pub packets_dropped: u64,
     /// Frames the decoder produced, including dropped ones.
     pub frames_decoded: u64,
@@ -56,10 +56,15 @@ pub struct StreamStats {
 
 impl fmt::Display for StreamStats {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        writeln!(
+            f,
+            "  decode handoff: {:>6} of {} packets dropped (decoder busy)",
+            self.packets_dropped, self.packets_completed
+        )?;
         write!(
             f,
-            "packets dropped: {} of {}, frames dropped: {} of {}",
-            self.packets_dropped, self.packets_completed, self.frames_dropped, self.frames_decoded
+            "  frame handoff:  {:>6} of {} frames dropped (consumer busy)",
+            self.frames_dropped, self.frames_decoded
         )
     }
 }
