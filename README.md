@@ -4,6 +4,10 @@
 
 A from-scratch Rust driver for the Kinect v2, modeled on the C++ [libfreenect2](https://github.com/OpenKinect/libfreenect2). It speaks the device's USB protocol directly, decodes 1920×1080 video on the GPU with nvJPEG, and hands out frames through a small, safe API. Color camera only for now. Depth and IR, which both come from the time-of-flight sensor, are planned (see the [roadmap](#roadmap)).
 
+![Pose skeletons drawn over live Kinect v2 color video](https://github.com/user-attachments/assets/df8f65c4-3f5b-4937-9e0c-4b8b4ef560cc)
+
+*[Pose estimation example](examples/pose.rs) using ONNX Runtime, drawn over the live Kinect v2 color stream.*
+
 ## Highlights
 
 - **USB protocol in Rust:** device discovery, reset and recovery, the command protocol, and continuous bulk streaming on top of [`nusb`](https://crates.io/crates/nusb).
