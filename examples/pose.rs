@@ -1,19 +1,22 @@
 mod common;
 
 use std::error::Error;
+use std::path::PathBuf;
 use std::process::ExitCode;
 use std::sync::mpsc::TryRecvError;
 use std::time::Instant;
 
+use clap::Parser;
 use common::render;
 use image::{ImageBuffer, Rgb};
 use imageproc::drawing::{Canvas, draw_filled_circle_mut, draw_line_segment_mut};
-use libfreenect2_rust::{Frame, Kinect, RecvError};
+use libfreenect2_rust::{Frame, RecvError};
 use log::{error, info, warn};
 use ndarray::Axis;
 use ort::ep::{self, ExecutionProvider};
 use ort::session::{Session, builder::GraphOptimizationLevel};
 
+use crate::common::device::{Device, DeviceArgs};
 use crate::common::metrics::{PoseStages, RunMetrics};
 
 /// Kinect color frame size.
@@ -67,12 +70,22 @@ fn main() -> ExitCode {
     }
 }
 
+/// Runs pose detection on the Kinect's color stream, or on a recording.
+#[derive(Parser)]
+struct Args {
+    /// ONNX pose model [default: ~/dev/models/yolo26n-pose.onnx]
+    model: Option<PathBuf>,
+    #[command(flatten)]
+    device: DeviceArgs,
+}
+
 fn run() -> Result<(), Box<dyn Error>> {
-    let mut kinect = Kinect::open_default()?;
+    let args = Args::parse();
+    let mut device = Device::open(&args.device)?;
     let mut metrics = RunMetrics::new();
 
-    let model_path = match std::env::args_os().nth(1) {
-        Some(path) => std::path::PathBuf::from(path),
+    let model_path = match args.model {
+        Some(path) => path,
         None => std::env::home_dir()
             .ok_or("could not determine home directory")?
             .join("dev/models/yolo26n-pose.onnx"),
@@ -95,7 +108,7 @@ fn run() -> Result<(), Box<dyn Error>> {
 
     info!("inference on: {ep_name}");
 
-    let frames = kinect.start()?;
+    let frames = device.start()?;
 
     let (results_tx, results_rx) = std::sync::mpsc::sync_channel::<(Frame, PoseStages)>(1);
 
@@ -148,16 +161,16 @@ fn run() -> Result<(), Box<dyn Error>> {
 
     let render_result = render::run(next_frame, None);
 
-    kinect.stop()?;
+    device.stop()?;
 
-    metrics.print_summary(kinect.stats());
+    metrics.print_summary(device.stats());
     match inference_thread.join() {
         Ok(Ok(())) => {}
         Ok(Err(e)) => error!("inference failed: {e}"),
         Err(_) => error!("inference thread panicked"),
     }
 
-    kinect.close()?;
+    device.close()?;
 
     render_result
 }
