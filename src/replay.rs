@@ -142,8 +142,9 @@ impl Replay {
         Ok(())
     }
 
-    /// Drop counts for the current replay, or the last one if stopped.
-    /// Always zero in [`ReplayMode::Benchmark`].
+    /// Packet and frame counts for the current replay, including drops, or
+    /// for the last one if stopped. The drop counts are always zero in
+    /// [`ReplayMode::Benchmark`].
     pub fn stats(&self) -> StreamStats {
         self.color_pipeline
             .as_ref()

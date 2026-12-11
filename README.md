@@ -2,13 +2,13 @@
 
 [![CI](https://github.com/sephlor/libfreenect2-rust/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/sephlor/libfreenect2-rust/actions/workflows/ci.yml)
 
-A Rust driver for the Kinect v2, built from-scratch Rust implementation modeled on the C++ [libfreenect2](https://github.com/OpenKinect/libfreenect2). It speaks the device's USB protocol directly, decodes 1920×1080 video on the GPU with nvJPEG, and hands out frames through a small, safe API. Color camera only for now, but planning to add IR camera and depth at some point in the future.
+A from-scratch Rust driver for the Kinect v2, modeled on the C++ [libfreenect2](https://github.com/OpenKinect/libfreenect2). It speaks the device's USB protocol directly, decodes 1920×1080 video on the GPU with nvJPEG, and hands out frames through a small, safe API. Color camera only for now. Depth and IR, which both come from the time-of-flight sensor, are planned (see the [roadmap](#roadmap)).
 
 ## Highlights
 
 - **USB protocol in Rust:** device discovery, reset and recovery, the command protocol, and continuous bulk streaming on top of [`nusb`](https://crates.io/crates/nusb).
 - **GPU decode through hand-written FFI:** a minimal nvJPEG binding with a safe wrapper. Lifetimes stop a decoder state from outliving its library handle, and buffer sizes are checked before anything reaches C.
-- **Pinned host memory from a CUDA memory pool:** compressed frames are assembled in page-locked buffers that return to the pool when dropped. This dependds on a method in an [unmerged PR to NVIDIA's cuda-rust](https://github.com/NVIDIA/cuda-rust/pull/1803).
+- **Pinned host memory from a CUDA memory pool:** compressed frames are assembled in page-locked buffers that return to the pool when dropped. This depends on a method in an [unmerged PR to NVIDIA's cuda-rust](https://github.com/NVIDIA/cuda-rust/pull/1803).
 - **No frame backlog:** every handoff between threads holds at most one item. A slow consumer loses frames instead of building up a queue or stalling USB.
 - **Record and replay:** save a session's compressed packets to disk, then play them back through the same decode pipeline without a Kinect, either live-paced or as fast as possible for benchmarking.
 - **Works without a GPU:** turn off the `cuda` feature for heap buffers and CPU decoding with [`zune-jpeg`](https://crates.io/crates/zune-jpeg) (works much faster in `--release` mode).
@@ -32,7 +32,7 @@ fn main() -> libfreenect2_rust::Result<()> {
 }
 ```
 
-Frames are packed RGB and carry the device's timestamp, exposure, gain and gamma. `FrameReceiver` also has `recv`, `recv_timeout` and `try_recv`. Dropping a `Kinect` stops and closes it.
+Frames are packed RGB and carry the device's timestamp, exposure, gain and gamma. `frame.timings()` returns a `FrameTimings` with the `Instant` the frame passed each stage (packet complete, decode start and end, taken by the app), plus helpers like `decode()`, `latency()` and `frame_wait()`. `FrameReceiver` also has `recv`, `recv_timeout` and `try_recv`. `kinect.stats()` returns a `StreamStats` with how many packets and frames the stream produced and how many it dropped. Dropping a `Kinect` stops and closes it.
 
 `Replay` plays back a recording through the same pipeline and returns the same `FrameReceiver`, which ends after the last frame:
 
@@ -44,12 +44,12 @@ let mut replay = Replay::new()
     .with_mode(ReplayMode::Benchmark);
 let frames = replay.start()?;
 for frame in &frames {
-    println!("seq {} decoded in {:?}", frame.sequence(), frame.decode_duration());
+    println!("seq {} decoded in {:?}", frame.sequence(), frame.timings().decode());
 }
 println!("{}", replay.stats());
 ```
 
-`ReplayMode::Live` (the default) sends at 30 fps and drops packets and frames like the device. `ReplayMode::Benchmark` sends as fast as possible and waits instead of dropping, so every frame is delivered.
+`ReplayMode::Live` (the default) sends at 30 fps and drops packets and frames like the device. `ReplayMode::Benchmark` sends as fast as possible and waits instead of dropping, so every frame is delivered and the drop counts in `replay.stats()` stay at zero.
 
 ## How it works
 
@@ -75,8 +75,9 @@ A `Replay` swaps the usb thread for a replay thread that reads `packet_<sequence
 | [`rgb`](src/rgb) | Reassemble JPEG frames from bulk chunks ([packet format](docs/rgb-packet-format.md)); the color pipeline with its GPU and CPU decode loops |
 | [`host_memory`](src/host_memory) | Pinned CUDA pool or plain heap, behind the same interface |
 | [`nvjpeg`](src/nvjpeg) | Raw bindings and the safe wrapper |
-| [`frame`](src/frame.rs) | `Frame` and `FrameReceiver` |
-| [`drop_counters`](src/drop_counters.rs) | Drop counting and the public `DropStats` |
+| [`frame`](src/frame.rs) | `Frame`, `FrameTimings` and `FrameReceiver` |
+| [`camera_params`](src/camera_params.rs) | `ColorCameraParams`, read from the device on open |
+| [`drop_counters`](src/drop_counters.rs) | Packet and frame counters, and the public `StreamStats` |
 | [`kinect`](src/kinect.rs) | Device lifecycle and the public `Kinect` type |
 | [`replay`](src/replay.rs) | Playback of recorded packets and the public `Replay` type |
 
@@ -112,9 +113,27 @@ cargo run --release --no-default-features --example view_rgb
 
 | Example | What it does |
 |---|---|
-| [`view_rgb`](examples/view_rgb.rs) | Live video in an OpenGL window (Esc to exit). `view_rgb -- --record [SECONDS]` also saves the packets to `output/recordings/<unix seconds>/`; `view_rgb -- --replay [DIR]` plays a recording instead, defaulting to the newest |
+| [`view_rgb`](examples/view_rgb.rs) | Live video in an OpenGL window (Esc to exit). `--record [SECS]` also saves the packets to `output/recordings/<unix seconds>/`, stopping after `SECS` if given |
 | [`info`](examples/info.rs) | Prints serial number, firmware version and color camera parameters |
-| [`annotate_skeletons`](examples/annotate_skeletons.rs) | Live pose estimation with a YOLO model, drawn over the video: `annotate_skeletons [MODEL]`, defaulting to `~/dev/models/yolo26n-pose.onnx` |
+| [`pose`](examples/pose.rs) | Pose estimation with a YOLO pose model, drawn over the video. Runs ONNX Runtime directly, with hand-written preprocessing, decoding of the output and NMS. Uses the CUDA execution provider, falling back to CPU. `pose -- [MODEL]`, defaulting to `~/dev/models/yolo26n-pose.onnx` |
+| [`pose_ultralytics`](examples/pose_ultralytics.rs) | The same through the off-the-shelf [`ultralytics-inference`](https://crates.io/crates/ultralytics-inference) crate, for comparison. Same `[MODEL]` argument. AGPL-3.0, so it's behind a feature: `cargo run --release --features ultralytics --example pose_ultralytics` (see [License](#license)) |
+
+`view_rgb`, `pose` and `pose_ultralytics` share these flags:
+
+| Flag | Effect |
+|---|---|
+| `--replay [DIR]` | Play a recording instead of opening the Kinect, so no device is needed. Defaults to the newest directory in `output/recordings/` |
+| `--mode live\|benchmark` | With `--replay`, the `ReplayMode` to use. Defaults to `live` |
+| `--headless [BOOL]` | With `--replay`, run without a window until the recording ends. Defaults to on in `benchmark` mode and off in `live` mode |
+
+For example, to record 30 seconds and then benchmark pose estimation on it:
+
+```sh
+cargo run --release --example view_rgb -- --record 30
+cargo run --release --example pose -- --replay --mode benchmark
+```
+
+On exit, these examples print a summary: what was run (source, frame count, decoder, GPU, git commit, build profile, plus the pipeline and model for the pose examples), the `StreamStats` drop counts, and a table of per-stage timings (decode, library total, frame wait, the pose stages, and end to end) with mean, median, p99 and max. A benchmark run with a window is limited by the display's refresh rate, and the summary says so.
 
 Set `RUST_LOG=debug` for per-frame logging. The repo also includes a [devcontainer](.devcontainer) with the CUDA and Rust toolchains.
 
@@ -135,16 +154,21 @@ CI checks formatting, then builds, lints and tests without CUDA, and builds with
 - Decoded frames are copied back to host memory, even when the next step is on the GPU.
 - With the `cuda` feature on, `start` panics if there's no usable GPU. Build without the feature instead.
 - The packet parser has no unit tests yet.
-- Use Esc to exit the example. Ctrl-C skips the device's stop sequence, but the next open recovers with a reset.
-- The `cuda` feature depends on a fork of cuda-rust until the pool API is merged upstream. See [this PR](https://github.com/NVIDIA/cuda-rust/pull/1803)
+- Use Esc to exit the examples. Ctrl-C skips the device's stop sequence, but the next open recovers with a reset.
+- The `cuda` feature depends on a fork of cuda-rust until the pool API is merged upstream. See [this PR](https://github.com/NVIDIA/cuda-rust/pull/1803).
 - Not published on crates.io, and the API may change.
 
 ## Roadmap
 
-1. Parser tests, using recorded packets.
-2. Per-stage latency measurements. Decode time is measured so far.
-3. Real-time pose estimation with ONNX Runtime, keeping frames on the GPU from decode through inference. An early version using an off-the-shelf inference crate is the [`annotate_skeletons`](examples/annotate_skeletons.rs) example.
-4. CUDA–OpenGL interop, so frames display without a host copy.
+1. Depth packet parsing.
+2. IR and depth processing.
+3. Registration of depth onto color.
+
+After that, smaller improvements that may or may not happen:
+
+- Fewer copies: keeping decoded frames on the GPU, a CUDA kernel for the pose example's preprocessing, CUDA–OpenGL interop so frames display without a host copy.
+- Parser tests, using recorded packets.
+- Adjustments to the examples and their rendering module.
 
 ## Acknowledgments
 
@@ -153,3 +177,8 @@ The device protocol comes from the work of the [OpenKinect](https://github.com/O
 ## License
 
 [Apache 2.0](LICENSE.txt)
+
+Two things the examples can use are AGPL-3.0, and neither is part of the library or the default build:
+
+- The `pose_ultralytics` example depends on [`ultralytics-inference`](https://github.com/ultralytics/inference), which is AGPL-3.0. It only builds with `--features ultralytics`, and a binary built that way is covered by the AGPL.
+- The default model for both pose examples, Ultralytics' YOLO pose weights, is AGPL-3.0 under [Ultralytics' licensing](https://www.ultralytics.com/license). The weights aren't in this repo. Ultralytics' position is that anything you ship that uses them falls under the AGPL unless you have an Ultralytics Enterprise License.

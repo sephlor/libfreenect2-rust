@@ -14,7 +14,8 @@ use libfreenect2_rust::{Frame, RecvError};
 use log::{error, info, warn};
 use ndarray::Axis;
 use ort::ep::{self, ExecutionProvider};
-use ort::session::{Session, builder::GraphOptimizationLevel};
+use ort::session::Session;
+use ort::session::builder::GraphOptimizationLevel;
 
 use crate::common::device::{Device, DeviceArgs};
 use crate::common::metrics::{PoseStages, RunMetrics};
@@ -301,7 +302,8 @@ fn iou(a: &[f32; 4], b: &[f32; 4]) -> f32 {
     if union > 0.0 { inter / union } else { 0.0 }
 }
 
-/// COCO-Pose limb pairs (0-based keypoint indices), from ultralytics-inference's SKELETON.
+/// COCO keypoint skeleton: the limbs as pairs of 0-based keypoint indices,
+/// from the COCO dataset's person keypoint annotations (https://cocodataset.org).
 const SKELETON: [[usize; 2]; 19] = [
     [15, 13],
     [13, 11],

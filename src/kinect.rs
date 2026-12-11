@@ -350,7 +350,8 @@ impl Kinect {
         mode_on.and(mode_off).map(|_| ())
     }
 
-    /// Drop counts for the current stream, or the last one if stopped.
+    /// Packet and frame counts for the current stream, including drops, or
+    /// for the last one if stopped.
     /// Zero before the first [`start`](Self::start), and reset on each start.
     pub fn stats(&self) -> StreamStats {
         self.color_pipeline

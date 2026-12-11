@@ -1,3 +1,14 @@
+//! Pose estimation through the `ultralytics-inference` crate, for comparison
+//! with the `pose` example.
+//!
+//! License: this file is Apache-2.0 like the rest of the repo, but it depends on
+//! `ultralytics-inference`, which is AGPL-3.0. A binary built from it is
+//! covered by the AGPL, so it only builds with `--features ultralytics`:
+//!
+//! ```sh
+//! cargo run --release --features ultralytics --example pose_ultralytics
+//! ```
+
 mod common;
 
 use std::error::Error;

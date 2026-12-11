@@ -8,6 +8,9 @@ edition = "2024"
 [features]
 default = ["cuda"]
 cuda = ["dep:cuda-async", "dep:cuda-core"]
+# Only for the pose_ultralytics example. ultralytics-inference is AGPL-3.0, so
+# it's kept out of the default build; the library never uses it.
+ultralytics = ["dep:ultralytics-inference"]
 
 [dependencies]
 cuda-async = { git = "https://github.com/sephlor/cuda-rust.git", branch = "new_mem_pool_with_params", optional = true }
@@ -19,7 +22,11 @@ ndarray = "0.17.2"
 nusb = "0.2"
 ort = { version = " 2.0.0-rc.15", features = [ "cuda" ] }
 thiserror = "2.0.21"
+ultralytics-inference = { version = "0.0.62", optional = true }
 zune-jpeg = "0.5.15"
+
+[target.'cfg(target_os = "linux")'.dependencies]
+ultralytics-inference = { version = "0.0.62", features = ["cuda"], optional = true }
 
 [dev-dependencies]
 clap = { version = "4.6.10", features = ["derive"] }
@@ -28,8 +35,13 @@ glow = "0.18.0"
 glutin = "0.32.3"
 glutin-winit = "0.5"
 jpeg-encoder = "0.7"
-ultralytics-inference = "0.0.62"
 winit = "0.30"
 
-[target.'cfg(target_os = "linux")'.dev-dependencies]
-ultralytics-inference = { version = "0.0.62", features = ["cuda"] }
+[[example]]
+name = "pose_ultralytics"
+required-features = ["ultralytics"]
+
+[lints.cargo]
+# ultralytics-inference is only used by the pose_ultralytics example, but has to
+# be a regular dependency to be optional.
+unused_dependencies = "allow"
