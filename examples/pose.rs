@@ -7,7 +7,7 @@ use std::time::Instant;
 
 use common::render;
 use image::{ImageBuffer, Rgb};
-use imageproc::drawing::{draw_filled_circle_mut, draw_line_segment_mut};
+use imageproc::drawing::{Canvas, draw_filled_circle_mut, draw_line_segment_mut};
 use libfreenect2_rust::{Frame, Kinect, RecvError};
 use log::{error, info, warn};
 use ndarray::Axis;
@@ -38,8 +38,6 @@ const NUM_KEYPOINTS: usize = 17;
 const KPT_START: usize = 5;
 
 /// One detected person, in original frame pixels.
-// bbox and conf aren't read yet; NMS will use them.
-#[allow(dead_code)]
 struct Person {
     /// Box as center x, center y, width, height.
     bbox: [f32; 4],
@@ -220,7 +218,7 @@ fn postprocess(
     let pad = pad_offset as f32;
 
     // each column of the [56, 8400] batch item is one candidate
-    let people = predictions
+    let candidates = predictions
         .index_axis(Axis(0), 0)
         .axis_iter(Axis(1))
         .filter(|c| c[4] >= conf_threshold)
@@ -238,9 +236,42 @@ fn postprocess(
         })
         .collect();
 
-    // TODO: NMS
+    Ok(nms(candidates, IOU_THRESHOLD))
+}
 
-    Ok(people)
+/// Boxes overlapping a more confident box by more than this are duplicates.
+/// 0.7 is Ultralytics' default.
+const IOU_THRESHOLD: f32 = 0.7;
+
+/// Greedy non-maximum suppression: keeps the most confident person, drops every
+/// remaining one whose box overlaps it by more than `iou_threshold`, and repeats.
+fn nms(mut candidates: Vec<Person>, iou_threshold: f32) -> Vec<Person> {
+    candidates.sort_by(|a, b| b.conf.total_cmp(&a.conf));
+
+    let mut kept: Vec<Person> = Vec::new();
+    for candidate in candidates {
+        if kept
+            .iter()
+            .all(|k| iou(&k.bbox, &candidate.bbox) <= iou_threshold)
+        {
+            kept.push(candidate);
+        }
+    }
+    kept
+}
+
+/// Intersection over union of two (cx, cy, w, h) boxes.
+fn iou(a: &[f32; 4], b: &[f32; 4]) -> f32 {
+    let corners = |[cx, cy, w, h]: [f32; 4]| (cx - w / 2.0, cy - h / 2.0, cx + w / 2.0, cy + h / 2.0);
+    let (ax1, ay1, ax2, ay2) = corners(*a);
+    let (bx1, by1, bx2, by2) = corners(*b);
+
+    let inter_w = (ax2.min(bx2) - ax1.max(bx1)).max(0.0);
+    let inter_h = (ay2.min(by2) - ay1.max(by1)).max(0.0);
+    let inter = inter_w * inter_h;
+
+    let union = a[2] * a[3] + b[2] * b[3] - inter;
+    if union > 0.0 { inter / union } else { 0.0 }
 }
 
 /// COCO-Pose limb pairs (0-based keypoint indices), from ultralytics-inference's SKELETON.
@@ -266,6 +297,38 @@ const SKELETON: [[usize; 2]; 19] = [
     [4, 6],
 ];
 const KPT_VIS_THRESHOLD: f32 = 0.5;
+/// Limb line width in pixels on the 1920x1080 frame.
+const LIMB_WIDTH: f32 = 4.0;
+
+/// Draws a line `width` pixels wide as 1-pixel lines side by side, offset along
+/// the line's normal in half-pixel steps so diagonal lines don't leave gaps.
+fn draw_thick_line<C: Canvas>(
+    canvas: &mut C,
+    start: (f32, f32),
+    end: (f32, f32),
+    width: f32,
+    color: C::Pixel,
+) {
+    let (dx, dy) = (end.0 - start.0, end.1 - start.1);
+    let len = dx.hypot(dy);
+    if len == 0.0 {
+        return;
+    }
+    // unit vector perpendicular to the line
+    let (nx, ny) = (-dy / len, dx / len);
+
+    let steps = (width * 2.0) as i32;
+    for i in 0..=steps {
+        let offset = i as f32 * 0.5 - width / 2.0;
+        let (ox, oy) = (nx * offset, ny * offset);
+        draw_line_segment_mut(
+            canvas,
+            (start.0 + ox, start.1 + oy),
+            (end.0 + ox, end.1 + oy),
+            color,
+        );
+    }
+}
 
 /// Draws keypoints and limbs for each person directly into the frame's pixels.
 fn draw_skeletons(frame: &mut Frame, people: &[Person]) {
@@ -285,7 +348,7 @@ fn draw_skeletons(frame: &mut Frame, people: &[Person]) {
         for [a, b] in SKELETON {
             let (a, b) = (&kpts[a], &kpts[b]);
             if a.visibility >= KPT_VIS_THRESHOLD && b.visibility >= KPT_VIS_THRESHOLD {
-                draw_line_segment_mut(&mut img, (a.x, a.y), (b.x, b.y), line_color);
+                draw_thick_line(&mut img, (a.x, a.y), (b.x, b.y), LIMB_WIDTH, line_color);
             }
         }
 
