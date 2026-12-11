@@ -13,8 +13,11 @@ cuda = ["dep:cuda-async", "dep:cuda-core"]
 cuda-async = { git = "https://github.com/sephlor/cuda-rust.git", branch = "new_mem_pool_with_params", optional = true }
 cuda-core = { git = "https://github.com/sephlor/cuda-rust.git", branch = "new_mem_pool_with_params", optional = true }
 image = "0.25.10"
+imageproc = "0.27.0"
 log = "0.4.35"
+ndarray = "0.17.2"
 nusb = "0.2"
+ort = { version = " 2.0.0-rc.15", features = [ "cuda" ] }
 thiserror = "2.0.21"
 zune-jpeg = "0.5.15"
 

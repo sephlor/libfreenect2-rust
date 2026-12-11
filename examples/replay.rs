@@ -56,9 +56,8 @@ fn run() -> Result<(), Box<dyn Error>> {
 
     let render_result = render::run(next_frame, None);
 
-    metrics.print_summary(replay.stats());
     replay.stop()?;
-
+    metrics.print_summary(replay.stats());
     render_result
 }
 
