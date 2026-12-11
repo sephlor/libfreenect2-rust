@@ -18,6 +18,7 @@ use ort::session::{Session, builder::GraphOptimizationLevel};
 
 use crate::common::device::{Device, DeviceArgs};
 use crate::common::metrics::{PoseStages, RunMetrics};
+use crate::common::run_info::RunInfo;
 
 /// Kinect color frame size.
 const FRAME_WIDTH: usize = 1920;
@@ -108,6 +109,11 @@ fn run() -> Result<(), Box<dyn Error>> {
 
     info!("inference on: {ep_name}");
 
+    let mut run_info = RunInfo::new();
+    run_info.add("pipeline", "custom");
+    run_info.add("execution provider", ep_name);
+    run_info.add("model", model_path.display());
+
     let frames = device.start()?;
 
     let (results_tx, results_rx) = std::sync::mpsc::sync_channel::<(Frame, PoseStages)>(1);
@@ -170,7 +176,7 @@ fn run() -> Result<(), Box<dyn Error>> {
 
     device.stop()?;
 
-    device.print_summary(&metrics);
+    device.print_summary(&metrics, &run_info);
     match inference_thread.join() {
         Ok(Ok(())) => {}
         Ok(Err(e)) => error!("inference failed: {e}"),

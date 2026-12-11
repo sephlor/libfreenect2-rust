@@ -9,6 +9,7 @@ use libfreenect2_rust::{FrameReceiver, Kinect, Replay, ReplayMode, StreamStats};
 use log::{info, warn};
 
 use crate::common::metrics::RunMetrics;
+use crate::common::run_info::RunInfo;
 
 /// Where `view_rgb --record` saves recordings.
 pub const RECORDINGS: &str = "output/recordings";
@@ -76,6 +77,8 @@ pub enum Device {
     Kinect(Kinect),
     Replay {
         replay: Replay,
+        dir: PathBuf,
+        mode: ReplayMode,
         /// See [`DeviceArgs::is_display_limited`].
         display_limited: bool,
     },
@@ -102,7 +105,9 @@ impl Device {
                     warn!("{DISPLAY_LIMITED_NOTE}");
                 }
                 Ok(Device::Replay {
-                    replay: Replay::new().with_dir(dir).with_mode(mode),
+                    replay: Replay::new().with_dir(&dir).with_mode(mode),
+                    dir,
+                    mode,
                     display_limited,
                 })
             }
@@ -123,9 +128,14 @@ impl Device {
         }
     }
 
-    /// Prints the run's metrics with this device's drop counts, plus a note
-    /// when the numbers don't mean what they look like they mean.
-    pub fn print_summary(&self, metrics: &RunMetrics) {
+    /// Prints what was run, then the run's metrics with this device's drop
+    /// counts, plus a note when the numbers don't mean what they look like
+    /// they mean.
+    pub fn print_summary(&self, metrics: &RunMetrics, run_info: &RunInfo) {
+        run_info.print(&[
+            ("source", self.source()),
+            ("frames", metrics.frame_count().to_string()),
+        ]);
         metrics.print_summary(self.stats());
         if let Device::Replay {
             display_limited: true,
@@ -133,6 +143,16 @@ impl Device {
         } = self
         {
             println!("note: {DISPLAY_LIMITED_NOTE}");
+        }
+    }
+
+    /// The Kinect's serial number, or the replayed directory and mode.
+    fn source(&self) -> String {
+        match self {
+            Device::Kinect(kinect) => format!("Kinect {}", kinect.serial()),
+            Device::Replay { dir, mode, .. } => {
+                format!("replay of {} in {mode:?} mode", dir.display())
+            }
         }
     }
 

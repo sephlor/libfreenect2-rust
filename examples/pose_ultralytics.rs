@@ -16,6 +16,7 @@ use ultralytics_inference::annotate::AnnotateOptions;
 
 use crate::common::device::{Device, DeviceArgs};
 use crate::common::metrics::{PoseStages, RunMetrics};
+use crate::common::run_info::RunInfo;
 
 fn main() -> ExitCode {
     env_logger::Builder::new()
@@ -57,6 +58,11 @@ fn run() -> Result<(), Box<dyn Error>> {
     let mut model = YOLOModel::load(&model_path)?;
 
     info!("inference on: {}", model.execution_provider());
+
+    let mut run_info = RunInfo::new();
+    run_info.add("pipeline", "ultralytics");
+    run_info.add("execution provider", model.execution_provider());
+    run_info.add("model", model_path.display());
 
     let frames = device.start()?;
 
@@ -133,7 +139,7 @@ fn run() -> Result<(), Box<dyn Error>> {
 
     device.stop()?;
 
-    device.print_summary(&metrics);
+    device.print_summary(&metrics, &run_info);
     let _ = inference.join();
 
     device.close()?;

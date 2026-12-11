@@ -11,6 +11,7 @@ use log::error;
 use crate::common::device::{Device, DeviceArgs, RECORDINGS};
 use crate::common::metrics::RunMetrics;
 use crate::common::render;
+use crate::common::run_info::RunInfo;
 
 /// Shows the Kinect's color stream, or a recording.
 #[derive(Parser)]
@@ -55,6 +56,7 @@ fn run() -> Result<(), Box<dyn Error>> {
     }
 
     let mut metrics = RunMetrics::new();
+    let run_info = RunInfo::new();
 
     let frames = device.start()?;
 
@@ -75,7 +77,7 @@ fn run() -> Result<(), Box<dyn Error>> {
 
     device.stop()?;
 
-    device.print_summary(&metrics);
+    device.print_summary(&metrics, &run_info);
     device.close()?;
 
     render_result
