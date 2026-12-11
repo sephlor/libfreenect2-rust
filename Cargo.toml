@@ -22,6 +22,7 @@ thiserror = "2.0.21"
 zune-jpeg = "0.5.15"
 
 [dev-dependencies]
+clap = { version = "4.6.10", features = ["derive"] }
 env_logger = "0.11.11"
 glow = "0.18.0"
 glutin = "0.32.3"

@@ -262,7 +262,8 @@ fn nms(mut candidates: Vec<Person>, iou_threshold: f32) -> Vec<Person> {
 
 /// Intersection over union of two (cx, cy, w, h) boxes.
 fn iou(a: &[f32; 4], b: &[f32; 4]) -> f32 {
-    let corners = |[cx, cy, w, h]: [f32; 4]| (cx - w / 2.0, cy - h / 2.0, cx + w / 2.0, cy + h / 2.0);
+    let corners =
+        |[cx, cy, w, h]: [f32; 4]| (cx - w / 2.0, cy - h / 2.0, cx + w / 2.0, cy + h / 2.0);
     let (ax1, ay1, ax2, ay2) = corners(*a);
     let (bx1, by1, bx2, by2) = corners(*b);
 

@@ -112,8 +112,7 @@ cargo run --release --no-default-features --example view_rgb
 
 | Example | What it does |
 |---|---|
-| [`view_rgb`](examples/view_rgb.rs) | Live video in an OpenGL window (Esc to exit). `view_rgb record [SECONDS]` also saves the packets to `output/recordings/<unix seconds>/` |
-| [`replay`](examples/replay.rs) | Plays a recording in the same window: `replay [DIR]`, defaulting to the newest recording |
+| [`view_rgb`](examples/view_rgb.rs) | Live video in an OpenGL window (Esc to exit). `view_rgb -- --record [SECONDS]` also saves the packets to `output/recordings/<unix seconds>/`; `view_rgb -- --replay [DIR]` plays a recording instead, defaulting to the newest |
 | [`info`](examples/info.rs) | Prints serial number, firmware version and color camera parameters |
 | [`annotate_skeletons`](examples/annotate_skeletons.rs) | Live pose estimation with a YOLO model, drawn over the video: `annotate_skeletons [MODEL]`, defaulting to `~/dev/models/yolo26n-pose.onnx` |
 

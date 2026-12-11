@@ -1,14 +1,29 @@
 mod common;
 
 use std::error::Error;
+use std::path::PathBuf;
 use std::process::ExitCode;
-use std::time::Instant;
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-use libfreenect2_rust::Kinect;
+use clap::Parser;
 use log::error;
 
+use crate::common::device::{Device, DeviceArgs, RECORDINGS};
 use crate::common::metrics::RunMetrics;
 use crate::common::render;
+
+/// Shows the Kinect's color stream, or a recording.
+#[derive(Parser)]
+struct Args {
+    /// Record the Kinect's packets to output/recordings/<unix seconds>, for
+    /// replaying later without a device or for benchmarking. Stops after SECS
+    /// seconds if given. Example, records 30 seconds:
+    /// cargo run --example view_rgb -- --record 30
+    #[arg(long, value_name = "SECS", num_args = 0..=1, conflicts_with = "replay")]
+    record: Option<Option<u64>>,
+    #[command(flatten)]
+    device: DeviceArgs,
+}
 
 fn main() -> ExitCode {
     env_logger::Builder::new()
@@ -27,20 +42,21 @@ fn main() -> ExitCode {
 }
 
 fn run() -> Result<(), Box<dyn Error>> {
-    let mut kinect = Kinect::open_default()?;
+    let args = Args::parse();
+    let mut device = Device::open(&args.device)?;
 
-    // Useful for recording frames for replay later without a device or for benchmarking.
-    // Example usage, records 30 seconds:
-    // cargo run --example view_rgb record 30
     let mut deadline = None;
-    if let Some((dir, duration)) = common::record_args() {
-        kinect.record_to(dir);
-        deadline = duration.map(|d| Instant::now() + d);
+    if let Some(secs) = args.record {
+        // conflicts_with = "replay" means this is always the Kinect
+        if let Device::Kinect(kinect) = &mut device {
+            kinect.record_to(new_recording_dir());
+        }
+        deadline = secs.map(|s| Instant::now() + Duration::from_secs(s));
     }
 
     let mut metrics = RunMetrics::new();
 
-    let frames = kinect.start()?;
+    let frames = device.start()?;
 
     let next_frame = || {
         let f = frames.try_recv()?;
@@ -50,10 +66,19 @@ fn run() -> Result<(), Box<dyn Error>> {
 
     let render_result = render::run(next_frame, deadline);
 
-    kinect.stop()?;
+    device.stop()?;
 
-    metrics.print_summary(kinect.stats());
-    kinect.close()?;
+    metrics.print_summary(device.stats());
+    device.close()?;
 
     render_result
+}
+
+/// A new directory for this recording: `output/recordings/<unix seconds>`.
+fn new_recording_dir() -> PathBuf {
+    let secs = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .expect("system clock is before 1970")
+        .as_secs();
+    PathBuf::from(RECORDINGS).join(secs.to_string())
 }
