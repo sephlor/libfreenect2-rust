@@ -147,23 +147,30 @@ fn run() -> Result<(), Box<dyn Error>> {
         Ok(())
     });
 
-    let next_frame = {
-        let metrics = &mut metrics;
-        move || {
-            let (f, pose) = results_rx.try_recv().map_err(|e| match e {
-                TryRecvError::Empty => RecvError::Empty,
-                TryRecvError::Disconnected => RecvError::Disconnected,
-            })?;
+    let render_result = if args.device.headless() {
+        // blocks for each result until the inference thread finishes
+        for (f, pose) in results_rx {
             metrics.record_frame(&f, Some(pose));
-            Ok(f)
         }
+        Ok(())
+    } else {
+        let next_frame = {
+            let metrics = &mut metrics;
+            move || {
+                let (f, pose) = results_rx.try_recv().map_err(|e| match e {
+                    TryRecvError::Empty => RecvError::Empty,
+                    TryRecvError::Disconnected => RecvError::Disconnected,
+                })?;
+                metrics.record_frame(&f, Some(pose));
+                Ok(f)
+            }
+        };
+        render::run(next_frame, None)
     };
-
-    let render_result = render::run(next_frame, None);
 
     device.stop()?;
 
-    metrics.print_summary(device.stats());
+    device.print_summary(&metrics);
     match inference_thread.join() {
         Ok(Ok(())) => {}
         Ok(Err(e)) => error!("inference failed: {e}"),

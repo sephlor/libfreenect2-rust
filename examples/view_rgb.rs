@@ -58,17 +58,24 @@ fn run() -> Result<(), Box<dyn Error>> {
 
     let frames = device.start()?;
 
-    let next_frame = || {
-        let f = frames.try_recv()?;
-        metrics.record_frame(&f, None);
-        Ok(f)
+    let render_result = if args.device.headless() {
+        // blocks for each frame until the recording ends
+        for f in &frames {
+            metrics.record_frame(&f, None);
+        }
+        Ok(())
+    } else {
+        let next_frame = || {
+            let f = frames.try_recv()?;
+            metrics.record_frame(&f, None);
+            Ok(f)
+        };
+        render::run(next_frame, deadline)
     };
-
-    let render_result = render::run(next_frame, deadline);
 
     device.stop()?;
 
-    metrics.print_summary(device.stats());
+    device.print_summary(&metrics);
     device.close()?;
 
     render_result
