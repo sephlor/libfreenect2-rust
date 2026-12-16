@@ -15,8 +15,8 @@ use crate::{Error, error};
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum ReplayMode {
-    /// Sends at 30 fps and drops packets and frames like a live
-    /// [`Kinect`](crate::Kinect).
+    /// Sends at 30 fps and, like a device, keeps only the newest packet and
+    /// frame when a later stage is busy.
     #[default]
     Live,
     /// Sends as fast as possible and waits instead of dropping, so every

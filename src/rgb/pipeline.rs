@@ -1,3 +1,19 @@
+//! The color pipeline: a source thread and a decode thread, joined by
+//! one-slot [mailboxes](super::mailbox).
+//!
+//! ```text
+//! PacketSource -> [source thread] -> mailbox -> [decode thread] -> mailbox -> FrameReceiver
+//! ```
+//!
+//! With [`Policy::Latest`](super::Policy::Latest) a full mailbox keeps the
+//! newer item, so a slow stage never makes an earlier one wait. With
+//! [`Policy::Block`](super::Policy::Block) the sender waits instead, so every
+//! packet becomes a frame.
+//!
+//! Shutdown cascades: when the source thread returns, its sender drops, the
+//! decode thread's `recv` fails and it returns, and its sender drops, so the
+//! app's [`FrameReceiver`] reports `Disconnected` once it's empty.
+
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, mpsc};
 use std::thread::{self, JoinHandle};
@@ -11,7 +27,7 @@ use crate::{Error, Frame, FrameReceiver, StreamCounters, StreamStats, error};
 /// Owns the source and decode threads of a color stream.
 ///
 /// [`stop`](Self::stop) or dropping it stops the source thread, then the
-/// decode thread, and waits for both.
+/// decode thread, and waits for both. Neither thread is ever detached.
 #[derive(Debug)]
 pub(crate) struct ColorPipeline {
     stop: Arc<AtomicBool>,

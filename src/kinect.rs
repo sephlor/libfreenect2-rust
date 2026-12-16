@@ -46,7 +46,10 @@ pub fn list_kinects() -> error::Result<Vec<KinectInfo>> {
 
 /// An open Kinect v2, or a replay of one recorded earlier.
 ///
-/// Dropping it closes the device, stopping the stream first if needed.
+/// While streaming, it owns two threads: `source`, which reads packets from
+/// USB or the recording, and `decode`. [`stop`](Self::stop) waits for both
+/// before sending the device its stop commands. Dropping it closes the
+/// device, stopping the stream first if needed.
 #[derive(Debug)]
 pub struct Kinect {
     backend: Backend,
