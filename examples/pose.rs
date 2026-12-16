@@ -20,6 +20,7 @@ use ort::session::builder::GraphOptimizationLevel;
 use crate::common::args::ExampleArgs;
 use crate::common::metrics::{PoseStages, RunMetrics};
 use crate::common::run_info::RunInfo;
+use crate::common::video::VideoArgs;
 
 /// Kinect color frame size.
 const FRAME_WIDTH: usize = 1920;
@@ -79,6 +80,8 @@ struct Args {
     model: Option<PathBuf>,
     #[command(flatten)]
     example: ExampleArgs,
+    #[command(flatten)]
+    video: VideoArgs,
 }
 
 fn run() -> Result<(), Box<dyn Error>> {
@@ -123,6 +126,9 @@ fn run() -> Result<(), Box<dyn Error>> {
         blank,
     ))?])?;
 
+    // benchmark runs keep every frame, so the video waits for ffmpeg too
+    let mut video = args.video.open(args.example.benchmark)?;
+
     let frames = kinect.start()?;
 
     let (results_tx, results_rx) = std::sync::mpsc::sync_channel::<(Frame, PoseStages)>(1);
@@ -166,17 +172,24 @@ fn run() -> Result<(), Box<dyn Error>> {
         // blocks for each result until the inference thread finishes
         for (f, pose) in results_rx {
             metrics.record_frame(&f, Some(pose));
+            if let Some(video) = &mut video {
+                video.write(&f);
+            }
         }
         Ok(())
     } else {
         let next_frame = {
             let metrics = &mut metrics;
+            let video = &mut video;
             move || {
                 let (f, pose) = results_rx.try_recv().map_err(|e| match e {
                     TryRecvError::Empty => RecvError::Empty,
                     TryRecvError::Disconnected => RecvError::Disconnected,
                 })?;
                 metrics.record_frame(&f, Some(pose));
+                if let Some(video) = video.as_mut() {
+                    video.write(&f);
+                }
                 Ok(f)
             }
         };
@@ -185,6 +198,9 @@ fn run() -> Result<(), Box<dyn Error>> {
 
     kinect.stop()?;
 
+    if let Some(video) = video {
+        run_info.add("video", video.finish());
+    }
     run_info.print(&[("frames", metrics.frame_count().to_string())]);
     metrics.print_summary(kinect.stats());
     match inference_thread.join() {

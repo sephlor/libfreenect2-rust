@@ -120,8 +120,8 @@ cargo run --release --no-default-features --example view_rgb
 |---|---|
 | [`view_rgb`](examples/view_rgb.rs) | Video in an OpenGL window (Esc to exit). `--record SECS` saves the packets to `output/recordings/<unix seconds>/` for `SECS` seconds, then stops |
 | [`info`](examples/info.rs) | Prints serial number, firmware version and color camera parameters |
-| [`pose`](examples/pose.rs) | Pose estimation with a YOLO pose model, drawn over the video. Runs ONNX Runtime directly, with hand-written preprocessing, decoding of the output and NMS. Uses the CUDA execution provider, falling back to CPU. `pose [MODEL]`, defaulting to `~/dev/models/yolo26n-pose.onnx` |
-| [`pose_ultralytics`](examples/pose_ultralytics.rs) | The same through the off-the-shelf [`ultralytics-inference`](https://crates.io/crates/ultralytics-inference) crate, for comparison. Same `[MODEL]` argument. AGPL-3.0, see [License](#license) |
+| [`pose`](examples/pose.rs) | Pose estimation with a YOLO pose model, drawn over the video. Runs ONNX Runtime directly, with hand-written preprocessing, decoding of the output and NMS. Uses the CUDA execution provider, falling back to CPU. `pose [MODEL]`, defaulting to `~/dev/models/yolo26n-pose.onnx`. `--save-video [PATH]` also saves the annotated video as an MP4 through ffmpeg, using NVENC when available, to `output/saved_videos/<unix seconds>.mp4` by default. In a benchmark every frame is saved; otherwise frames are skipped while ffmpeg is busy |
+| [`pose_ultralytics`](examples/pose_ultralytics.rs) | The same through the off-the-shelf [`ultralytics-inference`](https://crates.io/crates/ultralytics-inference) crate, for comparison. Same `[MODEL]` and `--save-video` arguments. AGPL-3.0, see [License](#license) |
 
 `view_rgb`, `pose` and `pose_ultralytics` share these flags:
 
@@ -140,9 +140,9 @@ cargo run --release --example pose -- --replay --benchmark --headless
 
 A benchmark with a window is held back by the display's refresh rate, so its numbers aren't throughput; the examples warn about this when they start.
 
-On exit, these examples print a summary: what was run (source, frame count, decoder, GPU, git commit, build profile, plus the pipeline, execution provider and model for the pose examples), the `StreamStats` drop counts, and a table of per-stage timings (decode, library total, frame wait, the pose stages, and end to end) with mean, median, p99 and max. `lost before parsing` counts gaps in the device's sequence numbers that neither handoff explains. These are usually frames the Kinect numbered but never sent, most often while the stream is starting.
+On exit, these examples print a summary: what was run (source, frame count, decoder, GPU, git commit, build profile, plus the pipeline, execution provider and model for the pose examples, and the saved video if there is one), the `StreamStats` drop counts, and a table of per-stage timings (decode, library total, frame wait, the pose stages, and end to end) with mean, median, p99 and max. `lost before parsing` counts gaps in the device's sequence numbers that neither handoff explains. These are usually frames the Kinect numbered but never sent, most often while the stream is starting.
 
-Set `RUST_LOG=debug` for per-frame logging. The repo also includes a [devcontainer](.devcontainer) with the CUDA and Rust toolchains.
+Set `RUST_LOG=debug` for per-frame logging. The repo also includes a [devcontainer](.devcontainer) with the CUDA and Rust toolchains, and ffmpeg for `--save-video`.
 
 ## Testing
 

@@ -22,7 +22,7 @@ pub struct ExampleArgs {
     /// Replay as fast as possible without dropping frames, to measure
     /// throughput
     #[arg(long, requires = "replay")]
-    benchmark: bool,
+    pub benchmark: bool,
 
     /// Run without a window
     #[arg(long)]
