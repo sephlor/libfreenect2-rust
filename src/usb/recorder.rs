@@ -5,12 +5,12 @@ use std::{fs, io};
 
 use log::{error, info, warn};
 
-use crate::rgb::JpegPacket;
+use crate::rgb::{JpegPacket, Next, PacketSource, Policy};
 
 /// Writes color packets to disk as `packet_<sequence>.jpeg`, the format
 /// [`Replay`](crate::Replay) reads.
 ///
-/// Writes happen on a separate thread so the usb thread never waits on disk.
+/// Writes happen on a separate thread so the source never waits on disk.
 /// Dropping it writes whatever is queued and joins the thread.
 pub(crate) struct Recorder {
     tx: Option<SyncSender<(u32, Vec<u8>)>>,
@@ -73,5 +73,32 @@ impl Drop for Recorder {
         {
             error!("recorder thread panicked");
         }
+    }
+}
+
+/// Passes packets through from another source, saving each one with a
+/// [`Recorder`].
+pub(crate) struct RecordingSource<S> {
+    inner: S,
+    recorder: Recorder,
+}
+
+impl<S: PacketSource> RecordingSource<S> {
+    pub(crate) fn new(inner: S, recorder: Recorder) -> Self {
+        Self { inner, recorder }
+    }
+}
+
+impl<S: PacketSource> PacketSource for RecordingSource<S> {
+    fn next_packet(&mut self) -> Next {
+        let next = self.inner.next_packet();
+        if let Next::Packet(packet) = &next {
+            self.recorder.save(packet);
+        }
+        next
+    }
+
+    fn policy(&self) -> Policy {
+        self.inner.policy()
     }
 }

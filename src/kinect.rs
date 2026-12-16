@@ -11,7 +11,7 @@ use crate::host_memory::HostPool;
 use crate::protocol::{Command, CommandTransaction, response};
 use crate::rgb::ColorPipeline;
 use crate::usb::bulk_stream::UsbSource;
-use crate::usb::recorder::Recorder;
+use crate::usb::recorder::{Recorder, RecordingSource};
 use crate::usb::{self, DeviceHandle};
 use crate::{FrameReceiver, StreamStats};
 
@@ -203,8 +203,11 @@ impl Kinect {
     ) -> error::Result<FrameReceiver> {
         self.start_protocol()?;
 
-        let source = UsbSource::new(self.usb.control_and_rgb_interface(), pool, recorder)?;
-        let (color_pipeline, frames) = ColorPipeline::start(source)?;
+        let source = UsbSource::new(self.usb.control_and_rgb_interface(), pool)?;
+        let (color_pipeline, frames) = match recorder {
+            Some(recorder) => ColorPipeline::start(RecordingSource::new(source, recorder))?,
+            None => ColorPipeline::start(source)?,
+        };
         self.color_pipeline = Some(color_pipeline);
 
         Ok(frames)

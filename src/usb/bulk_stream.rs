@@ -8,7 +8,6 @@ use crate::error;
 use crate::host_memory::HostPool;
 use crate::rgb::{Next, PacketSource, RgbStreamParser};
 use crate::usb::TIMEOUT;
-use crate::usb::recorder::Recorder;
 
 const EP_IN: u8 = 0x83;
 // Try tuning these with env variables later. Remember it must be a multiple of endpoint.max_packet_size()
@@ -21,7 +20,6 @@ const NUM_XFERS: usize = 20;
 pub(crate) struct UsbSource {
     endpoint: Endpoint<Bulk, In>,
     parser: RgbStreamParser,
-    recorder: Option<Recorder>,
     bytes: usize,
     window_start: Instant,
     last_data: Instant,
@@ -32,13 +30,8 @@ impl UsbSource {
     /// transfer before returning [`Next::Nothing`].
     const POLL: Duration = Duration::from_millis(100);
 
-    /// Claims the rgb endpoint and queues transfers. With a `recorder`,
-    /// every packet is also saved to disk.
-    pub(crate) fn new(
-        interface: &Interface,
-        pool: HostPool,
-        recorder: Option<Recorder>,
-    ) -> error::Result<Self> {
+    /// Claims the rgb endpoint and queues transfers.
+    pub(crate) fn new(interface: &Interface, pool: HostPool) -> error::Result<Self> {
         let mut endpoint = interface.endpoint::<Bulk, In>(EP_IN)?;
 
         while endpoint.pending() < NUM_XFERS {
@@ -50,7 +43,6 @@ impl UsbSource {
         Ok(Self {
             endpoint,
             parser: RgbStreamParser::new(pool),
-            recorder,
             bytes: 0,
             window_start: now,
             last_data: now,
@@ -83,9 +75,6 @@ impl PacketSource for UsbSource {
             match completion.status {
                 Ok(()) => {
                     packet = self.parser.parse_packets(&completion.buffer);
-                    if let (Some(recorder), Some(packet)) = (&self.recorder, &packet) {
-                        recorder.save(packet);
-                    }
                     self.bytes += completion.buffer.len();
                     self.last_data = Instant::now();
                 }
