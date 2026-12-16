@@ -1,8 +1,8 @@
 use std::fmt;
-use std::sync::mpsc::{Receiver, RecvTimeoutError, TryRecvError};
 use std::time::{Duration, Instant};
 
 use crate::rgb::JpegPacket;
+use crate::rgb::mailbox::Receiver;
 
 /// When a frame passed each stage of the library. Taken from the same clock
 /// as [`Instant::now`], so you can compare them with your own timestamps.
@@ -168,7 +168,7 @@ pub enum RecvError {
 /// [`Kinect::start`](crate::Kinect::start) or [`Replay::start`](crate::Replay::start).
 ///
 /// Holds at most one frame. If it isn't taken before the next one is
-/// decoded, the newer frame is dropped, except in
+/// decoded, the newer frame replaces it, except in
 /// [`ReplayMode::Benchmark`](crate::ReplayMode::Benchmark), where the decoder
 /// waits instead.
 ///
@@ -186,37 +186,22 @@ impl FrameReceiver {
 
     /// Blocks until a frame arrives or the stream ends.
     pub fn recv(&self) -> Result<Frame, RecvError> {
-        self.frames
-            .recv()
-            .map(Frame::mark_taken)
-            .map_err(|_| RecvError::Disconnected)
+        self.frames.recv().map(Frame::mark_taken)
     }
 
     /// Like [`recv`](Self::recv), but gives up after `timeout`.
     pub fn recv_timeout(&self, timeout: Duration) -> Result<Frame, RecvError> {
-        self.frames
-            .recv_timeout(timeout)
-            .map(Frame::mark_taken)
-            .map_err(|e| match e {
-                RecvTimeoutError::Timeout => RecvError::Empty,
-                RecvTimeoutError::Disconnected => RecvError::Disconnected,
-            })
+        self.frames.recv_timeout(timeout).map(Frame::mark_taken)
     }
 
     /// Returns a frame if one is ready, without blocking.
     pub fn try_recv(&self) -> Result<Frame, RecvError> {
-        self.frames
-            .try_recv()
-            .map(Frame::mark_taken)
-            .map_err(|e| match e {
-                TryRecvError::Empty => RecvError::Empty,
-                TryRecvError::Disconnected => RecvError::Disconnected,
-            })
+        self.frames.try_recv().map(Frame::mark_taken)
     }
 
     /// Iterates over frames, blocking for each one, until the stream ends.
     pub fn iter(&self) -> FrameIter<'_> {
-        FrameIter(self.frames.iter())
+        FrameIter(self)
     }
 }
 
@@ -234,31 +219,31 @@ impl IntoIterator for FrameReceiver {
     type IntoIter = FrameIntoIter;
 
     fn into_iter(self) -> FrameIntoIter {
-        FrameIntoIter(self.frames.into_iter())
+        FrameIntoIter(self)
     }
 }
 
 /// Borrowing iterator over a [`FrameReceiver`], from
 /// [`FrameReceiver::iter`]. Ends when the stream does.
 #[derive(Debug)]
-pub struct FrameIter<'a>(std::sync::mpsc::Iter<'a, Frame>);
+pub struct FrameIter<'a>(&'a FrameReceiver);
 
 impl Iterator for FrameIter<'_> {
     type Item = Frame;
 
     fn next(&mut self) -> Option<Frame> {
-        self.0.next().map(Frame::mark_taken)
+        self.0.recv().ok()
     }
 }
 
 /// Owning iterator over a [`FrameReceiver`]. Ends when the stream does.
 #[derive(Debug)]
-pub struct FrameIntoIter(std::sync::mpsc::IntoIter<Frame>);
+pub struct FrameIntoIter(FrameReceiver);
 
 impl Iterator for FrameIntoIter {
     type Item = Frame;
 
     fn next(&mut self) -> Option<Frame> {
-        self.0.next().map(Frame::mark_taken)
+        self.0.recv().ok()
     }
 }
