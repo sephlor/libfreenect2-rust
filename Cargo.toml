@@ -12,7 +12,6 @@ cuda = ["dep:cuda-async", "dep:cuda-core"]
 [dependencies]
 cuda-async = { git = "https://github.com/sephlor/cuda-rust.git", branch = "new_mem_pool_with_params", optional = true }
 cuda-core = { git = "https://github.com/sephlor/cuda-rust.git", branch = "new_mem_pool_with_params", optional = true }
-image = "0.25.10"
 log = "0.4.35"
 nusb = "0.2"
 thiserror = "2.0.21"
@@ -24,7 +23,11 @@ env_logger = "0.11.11"
 glow = "0.18.0"
 glutin = "0.32.3"
 glutin-winit = "0.5"
+image = "0.25.10"
+imageproc = "0.27.0"
 jpeg-encoder = "0.7"
+ndarray = "0.17.2"
+ort = { version = "2.0.0-rc.15", features = ["cuda"] }
 ultralytics-inference = "0.0.62"
 winit = "0.30"
 

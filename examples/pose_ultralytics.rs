@@ -1,17 +1,20 @@
 mod common;
 
 use std::error::Error;
+use std::path::PathBuf;
 use std::process::ExitCode;
 use std::sync::mpsc::TryRecvError;
 use std::time::{Duration, Instant};
 
+use clap::Parser;
 use common::render;
 use image::EncodableLayout;
-use libfreenect2_rust::{Frame, Kinect, RecvError};
+use libfreenect2_rust::{Frame, RecvError};
 use log::{error, info};
 use ultralytics_inference::YOLOModel;
 use ultralytics_inference::annotate::AnnotateOptions;
 
+use crate::common::args::ExampleArgs;
 use crate::common::metrics::{PoseStages, RunMetrics};
 
 fn main() -> ExitCode {
@@ -31,12 +34,22 @@ fn main() -> ExitCode {
     }
 }
 
+/// Draws pose skeletons on the Kinect's color stream, or on a recording.
+#[derive(Parser)]
+struct Args {
+    /// ONNX pose model [default: ~/dev/models/yolo26n-pose.onnx]
+    model: Option<PathBuf>,
+    #[command(flatten)]
+    example: ExampleArgs,
+}
+
 fn run() -> Result<(), Box<dyn Error>> {
-    let mut kinect = Kinect::open_default()?;
+    let args = Args::parse();
+    let mut kinect = args.example.open()?;
     let mut metrics = RunMetrics::new();
 
-    let model_path = match std::env::args_os().nth(1) {
-        Some(path) => std::path::PathBuf::from(path),
+    let model_path = match args.model {
+        Some(path) => path,
         None => std::env::home_dir()
             .ok_or("could not determine home directory")?
             .join("dev/models/yolo26n-pose.onnx"),
@@ -97,19 +110,26 @@ fn run() -> Result<(), Box<dyn Error>> {
         }
     });
 
-    let next_frame = {
-        let metrics = &mut metrics;
-        move || {
-            let (f, pose) = results_rx.try_recv().map_err(|e| match e {
-                TryRecvError::Empty => RecvError::Empty,
-                TryRecvError::Disconnected => RecvError::Disconnected,
-            })?;
+    let render_result = if args.example.headless {
+        // until the inference thread finishes
+        for (f, pose) in results_rx {
             metrics.record_frame(&f, Some(pose));
-            Ok(f)
         }
+        Ok(())
+    } else {
+        let next_frame = {
+            let metrics = &mut metrics;
+            move || {
+                let (f, pose) = results_rx.try_recv().map_err(|e| match e {
+                    TryRecvError::Empty => RecvError::Empty,
+                    TryRecvError::Disconnected => RecvError::Disconnected,
+                })?;
+                metrics.record_frame(&f, Some(pose));
+                Ok(f)
+            }
+        };
+        render::run(next_frame, None)
     };
-
-    let render_result = render::run(next_frame, None);
 
     kinect.stop()?;
 
