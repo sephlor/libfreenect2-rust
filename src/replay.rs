@@ -1,13 +1,14 @@
 use std::path::{Path, PathBuf};
-use std::thread::{self, JoinHandle, sleep};
+use std::thread::sleep;
 use std::time::{Duration, Instant};
+use std::vec::IntoIter;
 use std::{fs, io};
 
 use log::{debug, error, info, warn};
 
 use crate::host_memory::HostPool;
-use crate::rgb::{ColorPipeline, JpegPacket, Sink};
-use crate::{DropPolicy, Error, FrameReceiver, StreamStats, error};
+use crate::rgb::{ColorPipeline, JpegPacket, Next, PacketSource, Policy};
+use crate::{Error, FrameReceiver, StreamStats, error};
 
 /// How fast a [`Replay`] sends packets, and what it does when a later stage
 /// is still busy.
@@ -25,10 +26,10 @@ pub enum ReplayMode {
 }
 
 impl ReplayMode {
-    fn policy(self) -> DropPolicy {
+    fn policy(self) -> Policy {
         match self {
-            ReplayMode::Live => DropPolicy::Drop,
-            ReplayMode::Benchmark => DropPolicy::Block,
+            ReplayMode::Live => Policy::Latest,
+            ReplayMode::Benchmark => Policy::Block,
         }
     }
 
@@ -53,7 +54,6 @@ pub struct Replay {
     mode: ReplayMode,
     pool: Option<HostPool>,
     color_pipeline: Option<ColorPipeline>,
-    color_source: Option<JoinHandle<()>>,
     last_stats: StreamStats,
 }
 
@@ -74,7 +74,6 @@ impl Replay {
             mode: ReplayMode::default(),
             pool: None,
             color_pipeline: None,
-            color_source: None,
             last_stats: StreamStats::default(),
         }
     }
@@ -113,12 +112,8 @@ impl Replay {
         if paths.is_empty() {
             warn!("no packet_<sequence>.jpeg files in {}", self.dir.display());
         }
-        let (color_pipeline, packets, frames) = ColorPipeline::start(self.mode.policy())?;
-
-        let source = spawn(paths, pool, packets, self.mode)?;
-
-        self.color_source = Some(source);
-
+        let source = ReplaySource::new(paths, pool, self.mode);
+        let (color_pipeline, frames) = ColorPipeline::start(source)?;
         self.color_pipeline = Some(color_pipeline);
 
         Ok(frames)
@@ -132,11 +127,6 @@ impl Replay {
             return Ok(());
         };
         self.last_stats = color_pipeline.stop();
-        if let Some(source) = self.color_source.take()
-            && source.join().is_err()
-        {
-            error!("replay thread panicked")
-        }
         info!("replay stopped");
 
         Ok(())
@@ -184,60 +174,64 @@ fn scan(dir: &Path) -> error::Result<Vec<(u32, PathBuf)>> {
     Ok(paths)
 }
 
-/// Spawns the replay thread, which sends `paths` into `packets` as `mode`
-/// says.
-///
-/// The thread runs until the last file or until the pipeline that owns
-/// `packets` stops, so stop the pipeline before joining the returned handle
-/// or the join can block.
-fn spawn(
-    paths: Vec<(u32, PathBuf)>,
+/// Reads the recorded packets in sequence order, paced as its
+/// [`ReplayMode`] says.
+struct ReplaySource {
+    paths: IntoIter<(u32, PathBuf)>,
     pool: HostPool,
-    packets: Sink<JpegPacket>,
     mode: ReplayMode,
-) -> error::Result<JoinHandle<()>> {
-    let handle = thread::Builder::new()
-        .name("replay".into())
-        .spawn(move || {
-            if let Err(e) = run(paths, pool, packets, mode) {
-                error!("replay thread failed: {e}");
-            }
-        })?;
-    Ok(handle)
+    /// When the next packet is due. `None` until the first one.
+    next_due: Option<Instant>,
 }
 
-fn run(
-    paths: Vec<(u32, PathBuf)>,
-    pool: HostPool,
-    packets: Sink<JpegPacket>,
-    mode: ReplayMode,
-) -> error::Result<()> {
-    let period = mode.fps().map(|fps| Duration::from_secs(1) / fps);
-    let mut next = Instant::now();
-    info!("replaying {} packets in {mode:?} mode", paths.len());
-
-    for (sequence, path) in paths {
-        if !packets.is_running() {
-            break;
-        }
-        let jpeg_data = fs::read(path)?;
-        let Some(packet) = JpegPacket::from_jpeg(&pool, sequence, &jpeg_data) else {
-            break;
-        };
-
-        if packets.send(packet, mode.policy()).is_err() {
-            debug!("pipeline stopped, stopping replay thread");
-            break;
-        }
-
-        if let Some(period) = period {
-            next += period;
-            if let Some(sleep_time) = next.checked_duration_since(Instant::now()) {
-                debug!("sleeping for {sleep_time:?} to keep pace");
-                sleep(sleep_time)
-            }
+impl ReplaySource {
+    fn new(paths: Vec<(u32, PathBuf)>, pool: HostPool, mode: ReplayMode) -> Self {
+        info!("replaying {} packets in {mode:?} mode", paths.len());
+        Self {
+            paths: paths.into_iter(),
+            pool,
+            mode,
+            next_due: None,
         }
     }
-    debug!("replay thread done");
-    Ok(())
+
+    /// Sleeps until the next packet is due, if the mode is paced.
+    fn pace(&mut self) {
+        let Some(fps) = self.mode.fps() else {
+            return;
+        };
+        let now = Instant::now();
+        let due = *self.next_due.get_or_insert(now);
+        if let Some(sleep_time) = due.checked_duration_since(now) {
+            debug!("sleeping for {sleep_time:?} to keep pace");
+            sleep(sleep_time);
+        }
+        self.next_due = Some(due + Duration::from_secs(1) / fps);
+    }
+}
+
+impl PacketSource for ReplaySource {
+    fn next_packet(&mut self) -> Next {
+        let Some((sequence, path)) = self.paths.next() else {
+            debug!("replayed the last packet");
+            return Next::Done;
+        };
+        // before reading, since the packet is stamped complete when it's made
+        self.pace();
+        let jpeg_data = match fs::read(&path) {
+            Ok(data) => data,
+            Err(e) => {
+                error!("failed to read {}: {e}", path.display());
+                return Next::Done;
+            }
+        };
+        let Some(packet) = JpegPacket::from_jpeg(&self.pool, sequence, &jpeg_data) else {
+            return Next::Done;
+        };
+        Next::Packet(packet)
+    }
+
+    fn policy(&self) -> Policy {
+        self.mode.policy()
+    }
 }

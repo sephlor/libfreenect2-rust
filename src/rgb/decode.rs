@@ -12,8 +12,8 @@ use zune_jpeg::zune_core::options::DecoderOptions;
 use crate::frame::FrameTimings;
 #[cfg(feature = "cuda")]
 use crate::nvjpeg::{self, Handle, State};
-use crate::rgb::{Closed, JpegPacket, Sink};
-use crate::{DropPolicy, Frame, error};
+use crate::rgb::{Closed, JpegPacket, Policy, Sink};
+use crate::{Frame, error};
 
 /// Decodes on the GPU with nvJPEG.
 ///
@@ -25,7 +25,7 @@ use crate::{DropPolicy, Frame, error};
 pub(crate) fn run_gpu(
     packets: Receiver<JpegPacket>,
     frames: Sink<Frame>,
-    policy: DropPolicy,
+    policy: Policy,
     ready: SyncSender<()>,
 ) -> error::Result<()> {
     // Retains device 0's primary context, the same one HostPool uses, so the
@@ -104,7 +104,7 @@ pub(crate) fn run_gpu(
 pub(crate) fn run_cpu(
     packets: Receiver<JpegPacket>,
     frames: Sink<Frame>,
-    policy: DropPolicy,
+    policy: Policy,
     ready: SyncSender<()>,
 ) -> error::Result<()> {
     let options = DecoderOptions::default().jpeg_set_out_colorspace(ColorSpace::RGB);
@@ -160,7 +160,7 @@ pub(crate) fn run_cpu(
 
 /// Sends a decoded frame the way the frame policy says. `Err` means stop
 /// decoding: the receiver is gone or the pipeline stopped.
-fn send(frames: &Sink<Frame>, frame: Frame, policy: DropPolicy) -> Result<(), Closed> {
+fn send(frames: &Sink<Frame>, frame: Frame, policy: Policy) -> Result<(), Closed> {
     let sent = frames.send(frame, policy);
     if sent.is_err() {
         debug!("frame receiver disconnected or pipeline stopped, stopping decoder");

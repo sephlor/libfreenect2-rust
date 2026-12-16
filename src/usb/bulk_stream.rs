@@ -1,4 +1,3 @@
-use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
 use log::{debug, error, info, warn};
@@ -7,7 +6,7 @@ use nusb::{Endpoint, Interface};
 
 use crate::error;
 use crate::host_memory::HostPool;
-use crate::rgb::{JpegPacket, RgbStreamParser, Sink};
+use crate::rgb::{Next, PacketSource, RgbStreamParser};
 use crate::usb::TIMEOUT;
 use crate::usb::recorder::Recorder;
 
@@ -16,99 +15,115 @@ const EP_IN: u8 = 0x83;
 const XFER_SIZE: usize = 0x4000;
 const NUM_XFERS: usize = 20;
 
-/// Claims the rgb endpoint, queues transfers, and spawns the usb thread that
-/// parses them into packets. With a `recorder`, every packet is also saved
-/// to disk.
+/// The color stream from the device's bulk endpoint.
 ///
-/// The thread runs until the pipeline that owns `packets` stops, so stop the
-/// pipeline before joining the returned handle or the join blocks.
-pub(crate) fn spawn(
-    interface: &Interface,
-    pool: HostPool,
-    packets: Sink<JpegPacket>,
+/// Dropping it cancels the transfers still in flight and waits for them.
+pub(crate) struct UsbSource {
+    endpoint: Endpoint<Bulk, In>,
+    parser: RgbStreamParser,
     recorder: Option<Recorder>,
-) -> error::Result<JoinHandle<()>> {
-    let parser = RgbStreamParser::new(pool);
-    let mut endpoint = interface.endpoint::<Bulk, In>(EP_IN)?;
-
-    while endpoint.pending() < NUM_XFERS {
-        let buffer = endpoint.allocate(XFER_SIZE);
-        endpoint.submit(buffer);
-    }
-
-    let handle = thread::Builder::new()
-        .name("usb".into())
-        .spawn(move || run(endpoint, parser, packets, recorder))?;
-
-    Ok(handle)
+    bytes: usize,
+    window_start: Instant,
+    last_data: Instant,
 }
 
-/// `recorder` is dropped when this returns, which finishes its writes.
-fn run(
-    mut endpoint: Endpoint<Bulk, In>,
-    mut parser: RgbStreamParser,
-    packets: Sink<JpegPacket>,
-    recorder: Option<Recorder>,
-) {
-    let mut bytes = 0;
-    let mut window_start = Instant::now();
+impl UsbSource {
+    /// How long [`next_packet`](PacketSource::next_packet) waits for a
+    /// transfer before returning [`Next::Nothing`].
+    const POLL: Duration = Duration::from_millis(100);
 
-    while packets.is_running() {
-        let Some(completion) = endpoint.wait_next_complete(TIMEOUT) else {
-            warn!("no data within {TIMEOUT:?}");
-            continue;
-        };
+    /// Claims the rgb endpoint and queues transfers. With a `recorder`,
+    /// every packet is also saved to disk.
+    pub(crate) fn new(
+        interface: &Interface,
+        pool: HostPool,
+        recorder: Option<Recorder>,
+    ) -> error::Result<Self> {
+        let mut endpoint = interface.endpoint::<Bulk, In>(EP_IN)?;
 
-        match completion.status {
-            Ok(()) => {
-                if let Some(packet) = parser.parse_packets(&completion.buffer) {
-                    if let Some(recorder) = &recorder {
-                        recorder.save(&packet);
-                    }
-                    // a live stream can't wait, so drop if the decoder is busy
-                    if packets.try_push(packet).is_err() {
-                        debug!("decoder disconnected, stopping usb thread");
-                        break;
-                    }
-                }
-                bytes += completion.buffer.len();
-            }
-            Err(TransferError::Cancelled) => {
-                debug!("transfer cancelled, stopping");
-                break;
-            }
-            Err(TransferError::Disconnected) => {
-                error!("device disconnected, stopping usb thread");
-                break;
-            }
-            Err(e) => warn!("transfer failed, resubmitting: {e}"),
+        while endpoint.pending() < NUM_XFERS {
+            let buffer = endpoint.allocate(XFER_SIZE);
+            endpoint.submit(buffer);
         }
 
-        let elapsed = window_start.elapsed();
+        let now = Instant::now();
+        Ok(Self {
+            endpoint,
+            parser: RgbStreamParser::new(pool),
+            recorder,
+            bytes: 0,
+            window_start: now,
+            last_data: now,
+        })
+    }
+
+    fn log_rate(&mut self) {
+        let elapsed = self.window_start.elapsed();
         if elapsed >= Duration::from_secs(1) {
-            let mb_per_s = bytes as f64 / elapsed.as_secs_f64() / 1_000_000.0;
+            let mb_per_s = self.bytes as f64 / elapsed.as_secs_f64() / 1_000_000.0;
             info!("rgb rate: {mb_per_s:.2} MB/s");
-            bytes = 0;
-            window_start = Instant::now();
+            self.bytes = 0;
+            self.window_start = Instant::now();
         }
-
-        endpoint.submit(completion.buffer);
     }
-
-    drain(&mut endpoint);
 }
 
-fn drain(endpoint: &mut Endpoint<Bulk, In>) {
-    endpoint.cancel_all();
+impl PacketSource for UsbSource {
+    fn next_packet(&mut self) -> Next {
+        loop {
+            let Some(completion) = self.endpoint.wait_next_complete(Self::POLL) else {
+                if self.last_data.elapsed() >= TIMEOUT {
+                    warn!("no data within {TIMEOUT:?}");
+                    self.last_data = Instant::now();
+                }
+                return Next::Nothing;
+            };
 
-    while endpoint.pending() > 0 {
-        if endpoint.wait_next_complete(TIMEOUT).is_none() {
-            warn!(
-                "{} transfers still pending after cancel, giving up",
-                endpoint.pending()
-            );
-            return;
+            let mut packet = None;
+            match completion.status {
+                Ok(()) => {
+                    packet = self.parser.parse_packets(&completion.buffer);
+                    if let (Some(recorder), Some(packet)) = (&self.recorder, &packet) {
+                        recorder.save(packet);
+                    }
+                    self.bytes += completion.buffer.len();
+                    self.last_data = Instant::now();
+                }
+                Err(TransferError::Cancelled) => {
+                    debug!("transfer cancelled, stopping");
+                    return Next::Done;
+                }
+                Err(TransferError::Disconnected) => {
+                    error!("device disconnected, stopping usb source");
+                    return Next::Done;
+                }
+                Err(e) => warn!("transfer failed, resubmitting: {e}"),
+            }
+
+            self.log_rate();
+            self.endpoint.submit(completion.buffer);
+
+            if let Some(packet) = packet {
+                return Next::Packet(packet);
+            }
         }
     }
-    debug!("all transfers returned");
+}
+
+impl Drop for UsbSource {
+    fn drop(&mut self) {
+        let endpoint = &mut self.endpoint;
+        endpoint.cancel_all();
+
+        while endpoint.pending() > 0 {
+            if endpoint.wait_next_complete(TIMEOUT).is_none() {
+                warn!(
+                    "{} transfers still pending after cancel, giving up",
+                    endpoint.pending()
+                );
+                return;
+            }
+        }
+        debug!("all transfers returned");
+    }
 }

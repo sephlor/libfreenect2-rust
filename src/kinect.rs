@@ -1,5 +1,5 @@
 use std::path::PathBuf;
-use std::thread::{JoinHandle, sleep};
+use std::thread::sleep;
 use std::time::Duration;
 
 use log::{debug, error, info, warn};
@@ -9,10 +9,11 @@ use crate::camera_params::ColorCameraParams;
 use crate::error::{self, Error};
 use crate::host_memory::HostPool;
 use crate::protocol::{Command, CommandTransaction, response};
-use crate::rgb::{ColorPipeline, JpegPacket, Sink};
+use crate::rgb::ColorPipeline;
+use crate::usb::bulk_stream::UsbSource;
 use crate::usb::recorder::Recorder;
-use crate::usb::{self, DeviceHandle, bulk_stream};
-use crate::{DropPolicy, FrameReceiver, StreamStats};
+use crate::usb::{self, DeviceHandle};
+use crate::{FrameReceiver, StreamStats};
 
 /// A connected Kinect that hasn't been opened, from [`list_kinects`].
 #[derive(Debug, Clone)]
@@ -52,7 +53,6 @@ pub struct Kinect {
     state: State,
     serial: String,
     firmware: Option<String>,
-    color_source: Option<JoinHandle<()>>,
     color_pipeline: Option<ColorPipeline>,
     pool: Option<HostPool>,
     color_camera_params: Option<ColorCameraParams>,
@@ -64,7 +64,6 @@ impl Kinect {
     const STATUS_POLL_ATTEMPTS: u8 = 50;
     const STATUS_REGISTER: u32 = 0x090000;
     const STATUS_POLL_INTERVAL: Duration = Duration::from_millis(100);
-    const DROP_POLICY: DropPolicy = DropPolicy::Drop;
 
     /// Serial number reported by the device.
     pub fn serial(&self) -> &str {
@@ -148,7 +147,6 @@ impl Kinect {
             state: State::Open,
             serial,
             firmware,
-            color_source: None,
             color_pipeline: None,
             pool: None,
             color_camera_params,
@@ -181,38 +179,35 @@ impl Kinect {
             None => self.pool.insert(HostPool::new()?).clone(),
         };
 
-        let (color_pipeline, packets, frames) = ColorPipeline::start(Self::DROP_POLICY)?;
-
-        if let Err(start_err) = self.start_rgb(pool, packets) {
-            if let Err(stop_err) = self.stop() {
-                warn!("cleanup after failed start also failed: {stop_err}")
-            }
-            return Err(start_err);
-        }
-
-        self.color_pipeline = Some(color_pipeline);
-
-        Ok(frames)
-    }
-
-    fn start_rgb(&mut self, pool: HostPool, packets: Sink<JpegPacket>) -> error::Result<()> {
         // before the device starts, so a bad directory leaves nothing to tear down
         let recorder = self.record_dir.take().map(Recorder::start).transpose()?;
 
         // means teardown required
         self.state = State::Streaming;
 
+        match self.start_rgb(pool, recorder) {
+            Ok(frames) => Ok(frames),
+            Err(start_err) => {
+                if let Err(stop_err) = self.stop() {
+                    warn!("cleanup after failed start also failed: {stop_err}")
+                }
+                Err(start_err)
+            }
+        }
+    }
+
+    fn start_rgb(
+        &mut self,
+        pool: HostPool,
+        recorder: Option<Recorder>,
+    ) -> error::Result<FrameReceiver> {
         self.start_protocol()?;
 
-        let source = bulk_stream::spawn(
-            self.usb.control_and_rgb_interface(),
-            pool,
-            packets,
-            recorder,
-        )?;
-        self.color_source = Some(source);
+        let source = UsbSource::new(self.usb.control_and_rgb_interface(), pool, recorder)?;
+        let (color_pipeline, frames) = ColorPipeline::start(source)?;
+        self.color_pipeline = Some(color_pipeline);
 
-        Ok(())
+        Ok(frames)
     }
 
     fn start_protocol(&mut self) -> error::Result<()> {
@@ -269,11 +264,6 @@ impl Kinect {
             info!("stopping color stream");
             if let Some(color_pipeline) = self.color_pipeline.take() {
                 self.last_stats = color_pipeline.stop();
-            }
-            if let Some(source) = self.color_source.take()
-                && source.join().is_err()
-            {
-                error!("usb thread panicked");
             }
 
             let mut result = self.usb.set_ir_interface_enabled(false);

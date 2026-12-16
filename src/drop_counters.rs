@@ -68,9 +68,3 @@ impl fmt::Display for StreamStats {
         )
     }
 }
-
-#[derive(Debug, PartialEq, Clone, Copy)]
-pub(crate) enum DropPolicy {
-    Drop,
-    Block,
-}
