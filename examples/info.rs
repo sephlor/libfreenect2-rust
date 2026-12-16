@@ -14,7 +14,7 @@ fn main() -> Result<(), Box<dyn Error>> {
     }
 
     let kinect = Kinect::open_default()?;
-    println!("serial:   {}", kinect.serial());
+    println!("serial:   {}", kinect.serial().unwrap_or("unknown"));
     println!("firmware: {}", kinect.firmware().unwrap_or("unknown"));
     println!(
         "color camera params: {:?}",

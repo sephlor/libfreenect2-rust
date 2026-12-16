@@ -165,7 +165,7 @@ pub enum RecvError {
 }
 
 /// Receives decoded frames from a stream started by
-/// [`Kinect::start`](crate::Kinect::start) or [`Replay::start`](crate::Replay::start).
+/// [`Kinect::start`](crate::Kinect::start).
 ///
 /// Holds at most one frame. If it isn't taken before the next one is
 /// decoded, the newer frame replaces it, except in

@@ -5,7 +5,7 @@ use std::fs;
 use std::path::PathBuf;
 use std::process::ExitCode;
 
-use libfreenect2_rust::Replay;
+use libfreenect2_rust::{Kinect, ReplayMode};
 use log::{error, info};
 
 use crate::common::metrics::RunMetrics;
@@ -43,7 +43,7 @@ fn run() -> Result<(), Box<dyn Error>> {
     };
     info!("replaying {}", dir.display());
 
-    let mut replay = Replay::new().with_dir(dir);
+    let mut replay = Kinect::replay(dir, ReplayMode::Live);
     let mut metrics = RunMetrics::new();
 
     let frames = replay.start()?;

@@ -8,7 +8,7 @@ use log::{error, info, warn};
 use crate::rgb::{JpegPacket, Next, PacketSource, Policy};
 
 /// Writes color packets to disk as `packet_<sequence>.jpeg`, the format
-/// [`Replay`](crate::Replay) reads.
+/// [`Kinect::replay`](crate::Kinect::replay) reads.
 ///
 /// Writes happen on a separate thread so the source never waits on disk.
 /// Dropping it writes whatever is queued and joins the thread.

@@ -9,11 +9,12 @@ use crate::camera_params::ColorCameraParams;
 use crate::error::{self, Error};
 use crate::host_memory::HostPool;
 use crate::protocol::{Command, CommandTransaction, response};
-use crate::rgb::ColorPipeline;
+use crate::replay::ReplaySource;
+use crate::rgb::{ColorPipeline, PacketSource};
 use crate::usb::bulk_stream::UsbSource;
 use crate::usb::recorder::{Recorder, RecordingSource};
 use crate::usb::{self, DeviceHandle};
-use crate::{FrameReceiver, StreamStats};
+use crate::{FrameReceiver, ReplayMode, StreamStats};
 
 /// A connected Kinect that hasn't been opened, from [`list_kinects`].
 #[derive(Debug, Clone)]
@@ -43,41 +44,70 @@ pub fn list_kinects() -> error::Result<Vec<KinectInfo>> {
         .collect())
 }
 
-/// An open Kinect v2.
+/// An open Kinect v2, or a replay of one recorded earlier.
 ///
 /// Dropping it closes the device, stopping the stream first if needed.
 #[derive(Debug)]
 pub struct Kinect {
-    usb: DeviceHandle,
-    tx: CommandTransaction,
+    backend: Backend,
     state: State,
-    serial: String,
-    firmware: Option<String>,
     color_pipeline: Option<ColorPipeline>,
     pool: Option<HostPool>,
-    color_camera_params: Option<ColorCameraParams>,
     last_stats: StreamStats,
     record_dir: Option<PathBuf>,
 }
 
+/// Where a [`Kinect`]'s packets come from.
+#[derive(Debug)]
+enum Backend {
+    Device(Box<Device>),
+    Replay { dir: PathBuf, mode: ReplayMode },
+}
+
+/// An open device and what was read from it when it opened.
+#[derive(Debug)]
+struct Device {
+    usb: DeviceHandle,
+    tx: CommandTransaction,
+    serial: String,
+    firmware: Option<String>,
+    color_camera_params: Option<ColorCameraParams>,
+}
+
 impl Kinect {
-    const STATUS_POLL_ATTEMPTS: u8 = 50;
-    const STATUS_REGISTER: u32 = 0x090000;
-    const STATUS_POLL_INTERVAL: Duration = Duration::from_millis(100);
-
-    /// Serial number reported by the device.
-    pub fn serial(&self) -> &str {
-        &self.serial
+    fn new(backend: Backend) -> Self {
+        Self {
+            backend,
+            state: State::Open,
+            color_pipeline: None,
+            pool: None,
+            last_stats: StreamStats::default(),
+            record_dir: None,
+        }
     }
 
-    /// Firmware version, or `None` if it couldn't be read.
+    fn device(&self) -> Option<&Device> {
+        match &self.backend {
+            Backend::Device(device) => Some(device),
+            Backend::Replay { .. } => None,
+        }
+    }
+
+    /// Serial number reported by the device, or `None` for a replay.
+    pub fn serial(&self) -> Option<&str> {
+        self.device().map(|device| device.serial.as_str())
+    }
+
+    /// Firmware version, or `None` if it couldn't be read or this is a
+    /// replay.
     pub fn firmware(&self) -> Option<&str> {
-        self.firmware.as_deref()
+        self.device()?.firmware.as_deref()
     }
 
-    /// Color camera parameters, or `None` if they couldn't be read.
+    /// Color camera parameters, or `None` if they couldn't be read or this
+    /// is a replay.
     pub fn color_camera_params(&self) -> Option<&ColorCameraParams> {
-        self.color_camera_params.as_ref()
+        self.device()?.color_camera_params.as_ref()
     }
 
     /// Opens the Kinect with this serial number (see [`list_kinects`]).
@@ -141,22 +171,29 @@ impl Kinect {
             warn!("failed to read color camera params");
         }
 
-        Ok(Self {
+        let device = Device {
             usb,
             tx,
-            state: State::Open,
             serial,
             firmware,
-            color_pipeline: None,
-            pool: None,
             color_camera_params,
-            last_stats: StreamStats::default(),
-            record_dir: None,
+        };
+        Ok(Self::new(Backend::Device(Box::new(device))))
+    }
+
+    /// Plays back packets recorded with `record_to` from `dir`, through the
+    /// same pipeline as a device. Nothing is read until
+    /// [`start`](Self::start), and the receiver it returns ends after the
+    /// last recorded frame.
+    pub fn replay(dir: impl Into<PathBuf>, mode: ReplayMode) -> Self {
+        Self::new(Backend::Replay {
+            dir: dir.into(),
+            mode,
         })
     }
 
     /// Dev tool: saves the raw color packets of the next [`start`](Self::start)
-    /// to `dir` for [`Replay`](crate::Replay). Applies to that one start only.
+    /// to `dir` for [`replay`](Self::replay). Applies to that one start only.
     /// The start fails if `dir` already has files.
     #[doc(hidden)]
     pub fn record_to(&mut self, dir: impl Into<PathBuf>) {
@@ -182,38 +219,128 @@ impl Kinect {
         // before the device starts, so a bad directory leaves nothing to tear down
         let recorder = self.record_dir.take().map(Recorder::start).transpose()?;
 
-        // means teardown required
-        self.state = State::Streaming;
-
-        match self.start_rgb(pool, recorder) {
-            Ok(frames) => Ok(frames),
-            Err(start_err) => {
-                if let Err(stop_err) = self.stop() {
+        match &mut self.backend {
+            Backend::Replay { dir, mode } => {
+                let source = ReplaySource::new(dir, *mode, pool)?;
+                self.start_pipeline(source, recorder)
+            }
+            Backend::Device(device) => {
+                // from here on a failure needs the stop commands
+                self.state = State::Streaming;
+                let started = device
+                    .start_streaming()
+                    .and_then(|()| UsbSource::new(device.usb.control_and_rgb_interface(), pool))
+                    .and_then(|source| self.start_pipeline(source, recorder));
+                if started.is_err()
+                    && let Err(stop_err) = self.stop()
+                {
                     warn!("cleanup after failed start also failed: {stop_err}")
                 }
-                Err(start_err)
+                started
             }
         }
     }
 
-    fn start_rgb(
+    fn start_pipeline(
         &mut self,
-        pool: HostPool,
+        source: impl PacketSource,
         recorder: Option<Recorder>,
     ) -> error::Result<FrameReceiver> {
-        self.start_protocol()?;
-
-        let source = UsbSource::new(self.usb.control_and_rgb_interface(), pool)?;
         let (color_pipeline, frames) = match recorder {
             Some(recorder) => ColorPipeline::start(RecordingSource::new(source, recorder))?,
             None => ColorPipeline::start(source)?,
         };
         self.color_pipeline = Some(color_pipeline);
-
+        self.state = State::Streaming;
         Ok(frames)
     }
 
-    fn start_protocol(&mut self) -> error::Result<()> {
+    /// Stops the stream. The receiver from [`start`](Self::start) then
+    /// returns [`RecvError::Disconnected`](crate::RecvError::Disconnected).
+    /// Does nothing if not streaming.
+    ///
+    /// Returns the first error: the one that ended the stream early, such as
+    /// the device being unplugged or a replay file that couldn't be read, or
+    /// else one from the stop commands.
+    pub fn stop(&mut self) -> error::Result<()> {
+        if self.state != State::Streaming {
+            debug!("not streaming, nothing to stop");
+            return Ok(());
+        }
+        info!("stopping color stream");
+
+        let mut stream_result = Ok(());
+        if let Some(color_pipeline) = self.color_pipeline.take() {
+            (self.last_stats, stream_result) = color_pipeline.stop();
+        }
+
+        // the pipeline has returned the usb transfers, so the device can stop
+        let device_result = match &mut self.backend {
+            Backend::Device(device) => device.stop_streaming(),
+            Backend::Replay { .. } => Ok(()),
+        };
+
+        // only the device decides whether it's still streaming
+        if device_result.is_ok() {
+            self.state = State::Open;
+            info!("color stream stopped");
+        }
+        stream_result.and(device_result)
+    }
+
+    /// Stops the stream if needed and closes the device. Use this instead of
+    /// dropping to see the error.
+    pub fn close(mut self) -> error::Result<()> {
+        self.close_inner()
+    }
+
+    fn close_inner(&mut self) -> error::Result<()> {
+        match self.state {
+            State::Closed => {
+                debug!("already closed, doing nothing");
+                return Ok(());
+            }
+            State::Streaming => {
+                if let Err(e) = self.stop() {
+                    warn!("stop failed while closing, continuing: {e}");
+                }
+            }
+            State::Open => {}
+        }
+
+        let result = match &mut self.backend {
+            Backend::Device(device) => device.close(),
+            Backend::Replay { .. } => Ok(()),
+        };
+        self.state = State::Closed;
+        result
+    }
+
+    /// Drop counts for the current stream, or the last one if stopped.
+    /// Zero before the first [`start`](Self::start), and reset on each start.
+    pub fn stats(&self) -> StreamStats {
+        self.color_pipeline
+            .as_ref()
+            .map_or(self.last_stats, ColorPipeline::stats)
+    }
+}
+
+impl Drop for Kinect {
+    fn drop(&mut self) {
+        debug!("dropping Kinect");
+        if let Err(e) = self.close_inner() {
+            error!("closing device failed: {e}");
+        }
+    }
+}
+
+impl Device {
+    const STATUS_POLL_ATTEMPTS: u8 = 50;
+    const STATUS_REGISTER: u32 = 0x090000;
+    const STATUS_POLL_INTERVAL: Duration = Duration::from_millis(100);
+
+    /// Sends the commands that start the color stream.
+    fn start_streaming(&mut self) -> error::Result<()> {
         info!("starting color stream");
 
         self.usb.set_video_function_enabled(true)?;
@@ -259,82 +386,43 @@ impl Kinect {
         Ok(())
     }
 
-    /// Stops the stream. The receiver from [`start`](Self::start) then
-    /// returns [`RecvError::Disconnected`](crate::RecvError::Disconnected).
-    /// Does nothing if not streaming.
-    ///
-    /// Returns the first error: the one that ended the stream early, such as
-    /// the device being unplugged, or else one from the stop commands.
-    pub fn stop(&mut self) -> error::Result<()> {
-        if self.state == State::Streaming {
-            info!("stopping color stream");
-            let mut stream_result = Ok(());
-            if let Some(color_pipeline) = self.color_pipeline.take() {
-                (self.last_stats, stream_result) = color_pipeline.stop();
-            }
+    /// Sends all the commands that stop the color stream, then reports the
+    /// first error.
+    fn stop_streaming(&mut self) -> error::Result<()> {
+        let mut result = self
+            .usb
+            .set_ir_interface_enabled(false)
+            .inspect_err(|e| warn!("disabling the ir interface failed while stopping: {e}"));
 
-            let mut result = self
-                .usb
-                .set_ir_interface_enabled(false)
-                .inspect_err(|e| warn!("disabling the ir interface failed while stopping: {e}"));
-
-            // send all and then report the first error
-            let commands = [
-                Command::set_mode_enabled_with_param(0x00640064),
-                Command::set_mode_disabled(),
-                Command::stop(),
-                Command::set_streaming_disabled(),
-                Command::set_mode_enabled(),
-                Command::set_mode_disabled(),
-                Command::set_mode_enabled(),
-                Command::set_mode_disabled(),
-            ];
-            for command in &commands {
-                let sent = self
-                    .tx
-                    .execute(command)
-                    .map(drop)
-                    .inspect_err(|e| warn!("{command:?} failed while stopping: {e}"));
-                result = result.and(sent);
-            }
-
-            let disabled = self
-                .usb
-                .set_video_function_enabled(false)
-                .inspect_err(|e| warn!("disabling the video function failed while stopping: {e}"));
-            result = result.and(disabled);
-
-            // only the device decides whether it's still streaming
-            if result.is_ok() {
-                self.state = State::Open;
-                info!("color stream stopped");
-            }
-            stream_result.and(result)
-        } else {
-            debug!("not streaming, nothing to stop");
-            Ok(())
+        // send all and then report the first error
+        let commands = [
+            Command::set_mode_enabled_with_param(0x00640064),
+            Command::set_mode_disabled(),
+            Command::stop(),
+            Command::set_streaming_disabled(),
+            Command::set_mode_enabled(),
+            Command::set_mode_disabled(),
+            Command::set_mode_enabled(),
+            Command::set_mode_disabled(),
+        ];
+        for command in &commands {
+            let sent = self
+                .tx
+                .execute(command)
+                .map(drop)
+                .inspect_err(|e| warn!("{command:?} failed while stopping: {e}"));
+            result = result.and(sent);
         }
+
+        let disabled = self
+            .usb
+            .set_video_function_enabled(false)
+            .inspect_err(|e| warn!("disabling the video function failed while stopping: {e}"));
+        result = result.and(disabled);
+        result
     }
 
-    /// Stops the stream if needed and closes the device. Use this instead of
-    /// dropping to see the error.
-    pub fn close(mut self) -> error::Result<()> {
-        self.close_inner()
-    }
-
-    fn close_inner(&mut self) -> error::Result<()> {
-        match self.state {
-            State::Closed => {
-                debug!("already closed, doing nothing");
-                return Ok(());
-            }
-            State::Streaming => {
-                if let Err(e) = self.stop() {
-                    warn!("stop failed while closing, continuing: {e}");
-                }
-            }
-            State::Open => {}
-        }
+    fn close(&mut self) -> error::Result<()> {
         info!("closing device");
 
         let mode_on = self
@@ -352,26 +440,8 @@ impl Kinect {
 
         // MAYBE TODO: close usb device and handle
 
-        self.state = State::Closed;
         info!("device closed");
         mode_on.and(mode_off).map(|_| ())
-    }
-
-    /// Drop counts for the current stream, or the last one if stopped.
-    /// Zero before the first [`start`](Self::start), and reset on each start.
-    pub fn stats(&self) -> StreamStats {
-        self.color_pipeline
-            .as_ref()
-            .map_or(self.last_stats, ColorPipeline::stats)
-    }
-}
-
-impl Drop for Kinect {
-    fn drop(&mut self) {
-        debug!("dropping Kinect");
-        if let Err(e) = self.close_inner() {
-            error!("closing device failed: {e}");
-        }
     }
 }
 

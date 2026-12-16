@@ -7,11 +7,11 @@ use std::{fs, io};
 use log::{debug, error, info, warn};
 
 use crate::host_memory::HostPool;
-use crate::rgb::{ColorPipeline, JpegPacket, Next, PacketSource, Policy};
-use crate::{Error, FrameReceiver, StreamStats, error};
+use crate::rgb::{JpegPacket, Next, PacketSource, Policy};
+use crate::{Error, error};
 
-/// How fast a [`Replay`] sends packets, and what it does when a later stage
-/// is still busy.
+/// How fast a replay from [`Kinect::replay`](crate::Kinect::replay) sends
+/// packets, and what it does when a later stage is still busy.
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum ReplayMode {
@@ -42,117 +42,6 @@ impl ReplayMode {
     }
 }
 
-/// Plays back recorded color packets as if they came from a [`Kinect`](crate::Kinect).
-///
-/// Reads `packet_<sequence>.jpeg` files from its directory (set with
-/// [`with_dir`](Self::with_dir)) in sequence order and sends them through the
-/// same decoder as the live camera, paced and buffered according to its
-/// [`ReplayMode`].
-#[derive(Debug)]
-pub struct Replay {
-    dir: PathBuf,
-    mode: ReplayMode,
-    pool: Option<HostPool>,
-    color_pipeline: Option<ColorPipeline>,
-    last_stats: StreamStats,
-}
-
-impl Default for Replay {
-    fn default() -> Self {
-        Self::new()
-    }
-}
-
-impl Replay {
-    const DEFAULT_DIR: &str = "output/complete_packets/";
-
-    /// Creates a stopped replay of `output/complete_packets/` in
-    /// [`ReplayMode::Live`]. Nothing is read until [`start`](Self::start).
-    pub fn new() -> Self {
-        Replay {
-            dir: PathBuf::from(Self::DEFAULT_DIR),
-            mode: ReplayMode::default(),
-            pool: None,
-            color_pipeline: None,
-            last_stats: StreamStats::default(),
-        }
-    }
-
-    /// Sets the directory to read packets from, such as a recording made
-    /// with `Kinect::record_to`. Takes effect on the next
-    /// [`start`](Self::start).
-    pub fn with_dir(mut self, dir: impl Into<PathBuf>) -> Self {
-        self.dir = dir.into();
-        self
-    }
-
-    /// Sets the mode. Takes effect on the next [`start`](Self::start).
-    pub fn with_mode(mut self, mode: ReplayMode) -> Self {
-        self.mode = mode;
-        self
-    }
-
-    /// Starts the replay and returns the receiver for its frames.
-    ///
-    /// The receiver returns [`RecvError::Disconnected`](crate::RecvError::Disconnected)
-    /// after the last recorded frame. Fails with [`Error::AlreadyStreaming`]
-    /// if already started, or with an IO error if the recording directory
-    /// can't be read.
-    pub fn start(&mut self) -> error::Result<FrameReceiver> {
-        if self.color_pipeline.is_some() {
-            return Err(Error::AlreadyStreaming);
-        }
-
-        let pool = match &self.pool {
-            Some(pool) => pool.clone(),
-            None => self.pool.insert(HostPool::new()?).clone(),
-        };
-
-        let paths = scan(&self.dir)?;
-        if paths.is_empty() {
-            warn!("no packet_<sequence>.jpeg files in {}", self.dir.display());
-        }
-        let source = ReplaySource::new(paths, pool, self.mode);
-        let (color_pipeline, frames) = ColorPipeline::start(source)?;
-        self.color_pipeline = Some(color_pipeline);
-
-        Ok(frames)
-    }
-
-    /// Stops the replay and waits for its threads to finish. Does nothing if
-    /// not started. Also called on drop.
-    ///
-    /// Returns the error that ended the replay early, such as a packet file
-    /// that couldn't be read.
-    pub fn stop(&mut self) -> error::Result<()> {
-        let Some(color_pipeline) = self.color_pipeline.take() else {
-            debug!("not replaying, nothing to stop");
-            return Ok(());
-        };
-        let (stats, result) = color_pipeline.stop();
-        self.last_stats = stats;
-        info!("replay stopped");
-        result
-    }
-
-    /// Drop counts for the current replay, or the last one if stopped.
-    /// Always zero in [`ReplayMode::Benchmark`].
-    pub fn stats(&self) -> StreamStats {
-        self.color_pipeline
-            .as_ref()
-            .map_or(self.last_stats, ColorPipeline::stats)
-    }
-}
-
-impl Drop for Replay {
-    fn drop(&mut self) {
-        debug!("dropping Replay");
-        if let Err(e) = self.stop() {
-            error!("stopping replay failed: {e}");
-        }
-    }
-}
-
 /// Lists the `packet_<sequence>.jpeg` files in `dir`, sorted by sequence.
 /// Other files are skipped.
 fn scan(dir: &Path) -> error::Result<Vec<(u32, PathBuf)>> {
@@ -177,9 +66,9 @@ fn scan(dir: &Path) -> error::Result<Vec<(u32, PathBuf)>> {
     Ok(paths)
 }
 
-/// Reads the recorded packets in sequence order, paced as its
-/// [`ReplayMode`] says.
-struct ReplaySource {
+/// Reads recorded packets in sequence order, paced as its [`ReplayMode`]
+/// says.
+pub(crate) struct ReplaySource {
     paths: IntoIter<(u32, PathBuf)>,
     pool: HostPool,
     mode: ReplayMode,
@@ -188,14 +77,19 @@ struct ReplaySource {
 }
 
 impl ReplaySource {
-    fn new(paths: Vec<(u32, PathBuf)>, pool: HostPool, mode: ReplayMode) -> Self {
+    /// Lists the packets in `dir`. Fails if `dir` can't be read.
+    pub(crate) fn new(dir: &Path, mode: ReplayMode, pool: HostPool) -> error::Result<Self> {
+        let paths = scan(dir)?;
+        if paths.is_empty() {
+            warn!("no packet_<sequence>.jpeg files in {}", dir.display());
+        }
         info!("replaying {} packets in {mode:?} mode", paths.len());
-        Self {
+        Ok(Self {
             paths: paths.into_iter(),
             pool,
             mode,
             next_due: None,
-        }
+        })
     }
 
     /// Sleeps until the next packet is due, if the mode is paced.

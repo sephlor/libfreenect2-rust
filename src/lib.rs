@@ -14,8 +14,8 @@
 //! # Ok::<(), libfreenect2_rust::Error>(())
 //! ```
 //!
-//! [`Replay`] plays back recorded packets through the same pipeline without a
-//! Kinect, and also returns a [`FrameReceiver`].
+//! [`Kinect::replay`] plays back recorded packets through the same pipeline
+//! without a device, and also returns a [`FrameReceiver`].
 #![warn(missing_docs)]
 
 mod camera_params;
@@ -37,4 +37,4 @@ pub use drop_counters::StreamStats;
 pub use error::{Error, Result, UsbError};
 pub use frame::{Frame, FrameIntoIter, FrameIter, FrameReceiver, FrameTimings, RecvError};
 pub use kinect::{Kinect, KinectInfo, list_kinects};
-pub use replay::{Replay, ReplayMode};
+pub use replay::ReplayMode;
