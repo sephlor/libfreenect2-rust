@@ -262,14 +262,21 @@ impl Kinect {
     /// Stops the stream. The receiver from [`start`](Self::start) then
     /// returns [`RecvError::Disconnected`](crate::RecvError::Disconnected).
     /// Does nothing if not streaming.
+    ///
+    /// Returns the first error: the one that ended the stream early, such as
+    /// the device being unplugged, or else one from the stop commands.
     pub fn stop(&mut self) -> error::Result<()> {
         if self.state == State::Streaming {
             info!("stopping color stream");
+            let mut stream_result = Ok(());
             if let Some(color_pipeline) = self.color_pipeline.take() {
-                self.last_stats = color_pipeline.stop();
+                (self.last_stats, stream_result) = color_pipeline.stop();
             }
 
-            let mut result = self.usb.set_ir_interface_enabled(false);
+            let mut result = self
+                .usb
+                .set_ir_interface_enabled(false)
+                .inspect_err(|e| warn!("disabling the ir interface failed while stopping: {e}"));
 
             // send all and then report the first error
             let commands = [
@@ -291,15 +298,22 @@ impl Kinect {
                 result = result.and(sent);
             }
 
-            result = result.and(self.usb.set_video_function_enabled(false));
-            result?;
+            let disabled = self
+                .usb
+                .set_video_function_enabled(false)
+                .inspect_err(|e| warn!("disabling the video function failed while stopping: {e}"));
+            result = result.and(disabled);
 
-            self.state = State::Open;
-            info!("color stream stopped");
+            // only the device decides whether it's still streaming
+            if result.is_ok() {
+                self.state = State::Open;
+                info!("color stream stopped");
+            }
+            stream_result.and(result)
         } else {
             debug!("not streaming, nothing to stop");
+            Ok(())
         }
-        Ok(())
     }
 
     /// Stops the stream if needed and closes the device. Use this instead of

@@ -84,9 +84,14 @@ pub enum Error {
     #[error("already streaming, if this is a mistake an earlier stop call may have failed")]
     AlreadyStreaming,
 
-    /// The decoder failed to set up. The reason is logged.
-    #[error("decoder setup failed, see the log for details")]
+    /// The decode thread stopped before it was ready.
+    #[error("decoder setup failed")]
     DecoderSetup,
+
+    /// A pipeline thread panicked. The panic message is printed by the
+    /// panic hook.
+    #[error("{0} thread panicked")]
+    ThreadPanicked(&'static str),
 }
 
 /// `Result` with this crate's [`Error`].

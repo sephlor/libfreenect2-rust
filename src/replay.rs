@@ -121,15 +121,18 @@ impl Replay {
 
     /// Stops the replay and waits for its threads to finish. Does nothing if
     /// not started. Also called on drop.
+    ///
+    /// Returns the error that ended the replay early, such as a packet file
+    /// that couldn't be read.
     pub fn stop(&mut self) -> error::Result<()> {
         let Some(color_pipeline) = self.color_pipeline.take() else {
             debug!("not replaying, nothing to stop");
             return Ok(());
         };
-        self.last_stats = color_pipeline.stop();
+        let (stats, result) = color_pipeline.stop();
+        self.last_stats = stats;
         info!("replay stopped");
-
-        Ok(())
+        result
     }
 
     /// Drop counts for the current replay, or the last one if stopped.
@@ -214,21 +217,20 @@ impl PacketSource for ReplaySource {
     fn next_packet(&mut self) -> Next {
         let Some((sequence, path)) = self.paths.next() else {
             debug!("replayed the last packet");
-            return Next::Done;
+            return Next::Done(None);
         };
         // before reading, since the packet is stamped complete when it's made
         self.pace();
-        let jpeg_data = match fs::read(&path) {
-            Ok(data) => data,
+        let packet = fs::read(&path)
+            .map_err(Error::from)
+            .and_then(|data| JpegPacket::from_jpeg(&self.pool, sequence, &data));
+        match packet {
+            Ok(packet) => Next::Packet(packet),
             Err(e) => {
-                error!("failed to read {}: {e}", path.display());
-                return Next::Done;
+                error!("failed to replay {}: {e}", path.display());
+                Next::Done(Some(e))
             }
-        };
-        let Some(packet) = JpegPacket::from_jpeg(&self.pool, sequence, &jpeg_data) else {
-            return Next::Done;
-        };
-        Next::Packet(packet)
+        }
     }
 
     fn policy(&self) -> Policy {

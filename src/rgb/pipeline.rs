@@ -18,8 +18,8 @@ pub(crate) struct ColorPipeline {
     counters: Arc<StreamCounters>,
     packets: Closer<JpegPacket>,
     frames: Closer<Frame>,
-    source: Option<JoinHandle<()>>,
-    decode: Option<JoinHandle<()>>,
+    source: Option<JoinHandle<error::Result<()>>>,
+    decode: Option<JoinHandle<error::Result<()>>>,
 }
 
 impl ColorPipeline {
@@ -54,14 +54,12 @@ impl ColorPipeline {
         pipeline.decode = Some(
             thread::Builder::new()
                 .name("decode".into())
-                .spawn(move || {
-                    if let Err(e) = decode(packet_rx, frame_tx, &decode_counters, ready_tx) {
-                        error!("decode thread failed: {e}");
-                    }
-                })?,
+                .spawn(move || decode(packet_rx, frame_tx, &decode_counters, ready_tx))?,
         );
 
         if ready_rx.recv().is_err() {
+            // the decode thread has returned, so this gets its setup error
+            pipeline.shutdown()?;
             return Err(Error::DecoderSetup);
         }
 
@@ -78,46 +76,53 @@ impl ColorPipeline {
         self.counters.snapshot()
     }
 
-    /// Stops both threads and returns the final counts.
-    pub(crate) fn stop(mut self) -> StreamStats {
-        self.shutdown();
-        self.counters.snapshot()
+    /// Stops both threads. Returns the final counts, and the first error
+    /// either thread ended with.
+    pub(crate) fn stop(mut self) -> (StreamStats, error::Result<()>) {
+        let result = self.shutdown();
+        (self.counters.snapshot(), result)
     }
 
-    /// Stops the source thread, then the decode thread. Only the first call
-    /// does anything.
-    fn shutdown(&mut self) {
+    /// Stops the source thread, then the decode thread, and returns the
+    /// first error. Every error is logged. Only the first call does anything.
+    fn shutdown(&mut self) -> error::Result<()> {
         self.stop.store(true, Ordering::Relaxed);
         // closing wakes a thread blocked on a full slot
         self.packets.close();
-        if let Some(source) = self.source.take()
-            && source.join().is_err()
-        {
-            error!("source thread panicked");
-        }
+        let source = join(self.source.take(), "source");
         self.frames.close();
-        if let Some(decode) = self.decode.take()
-            && decode.join().is_err()
-        {
-            error!("decode thread panicked");
-        }
+        let decode = join(self.decode.take(), "decode");
+        source.and(decode)
     }
 }
 
 impl Drop for ColorPipeline {
     fn drop(&mut self) {
-        self.shutdown();
+        // errors are logged by shutdown
+        let _ = self.shutdown();
     }
 }
 
+/// Waits for a pipeline thread, if it's still there, and logs how it failed.
+fn join(handle: Option<JoinHandle<error::Result<()>>>, name: &'static str) -> error::Result<()> {
+    let Some(handle) = handle else {
+        return Ok(());
+    };
+    let result = handle.join().unwrap_or(Err(Error::ThreadPanicked(name)));
+    if let Err(e) = &result {
+        error!("{name} thread failed: {e}");
+    }
+    result
+}
+
 /// Sends packets from `source` until it's done, the decoder is gone, or
-/// `stop` is set.
+/// `stop` is set. Returns the error the source ended with.
 fn run_source(
     mut source: impl PacketSource,
     packets: Sender<JpegPacket>,
     counters: &StreamCounters,
     stop: &AtomicBool,
-) {
+) -> error::Result<()> {
     while !stop.load(Ordering::Relaxed) {
         match source.next_packet() {
             Next::Packet(packet) => {
@@ -127,16 +132,18 @@ fn run_source(
                     Ok(Some(_replaced)) => counters.packet_dropped(),
                     Err(_) => {
                         debug!("decoder gone, stopping source thread");
-                        return;
+                        return Ok(());
                     }
                 }
             }
             Next::Nothing => continue,
-            Next::Done => {
+            Next::Done(None) => {
                 debug!("source done");
-                return;
+                return Ok(());
             }
+            Next::Done(Some(e)) => return Err(e),
         }
     }
     debug!("pipeline stopped, stopping source thread");
+    Ok(())
 }

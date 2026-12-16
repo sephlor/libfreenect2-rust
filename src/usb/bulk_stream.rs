@@ -80,11 +80,11 @@ impl PacketSource for UsbSource {
                 }
                 Err(TransferError::Cancelled) => {
                     debug!("transfer cancelled, stopping");
-                    return Next::Done;
+                    return Next::Done(None);
                 }
-                Err(TransferError::Disconnected) => {
+                Err(e @ TransferError::Disconnected) => {
                     error!("device disconnected, stopping usb source");
-                    return Next::Done;
+                    return Next::Done(Some(e.into()));
                 }
                 Err(e) => warn!("transfer failed, resubmitting: {e}"),
             }

@@ -1,3 +1,4 @@
+use crate::error::Error;
 use crate::rgb::JpegPacket;
 
 /// What a handoff does when the next stage hasn't taken the previous item.
@@ -15,8 +16,9 @@ pub(crate) enum Next {
     Packet(JpegPacket),
     /// Nothing yet. Call again.
     Nothing,
-    /// The source has ended. Don't call again.
-    Done,
+    /// The source has ended, with the error that ended it if there was
+    /// one. Don't call again.
+    Done(Option<Error>),
 }
 
 /// Produces JPEG packets for a [`ColorPipeline`](crate::rgb::ColorPipeline),
