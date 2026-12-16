@@ -1,4 +1,6 @@
 mod decode;
+#[allow(dead_code)]
+mod mailbox;
 mod parser;
 mod pipeline;
 mod sink;
