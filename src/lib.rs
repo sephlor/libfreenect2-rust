@@ -1,10 +1,13 @@
-//! A Rust driver for the Kinect v2 color camera, modeled on libfreenect2.
+//! A Rust driver for the Kinect v2 color and depth cameras, modeled on
+//! libfreenect2.
 //!
 //! ```no_run
 //! use libfreenect2_rust::Kinect;
 //!
 //! let mut kinect = Kinect::open_default()?;
-//! let frames = kinect.start()?;
+//! // color only; `start()` starts color and depth
+//! let streams = kinect.start_streams(true, false)?;
+//! let frames = streams.color.expect("color was started");
 //! for frame in &frames {
 //!     println!("{}x{} seq {}", frame.width(), frame.height(), frame.sequence());
 //!     # break;
@@ -15,7 +18,7 @@
 //! ```
 //!
 //! [`Kinect::replay`] plays back recorded packets through the same pipeline
-//! without a device, and also returns a [`FrameReceiver`].
+//! without a device, and returns the same receivers.
 #![warn(missing_docs)]
 
 mod camera_params;

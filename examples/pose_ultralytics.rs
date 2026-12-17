@@ -14,7 +14,7 @@ use log::{error, info};
 use ultralytics_inference::YOLOModel;
 use ultralytics_inference::annotate::AnnotateOptions;
 
-use crate::common::args::ExampleArgs;
+use crate::common::args::{ExampleArgs, start_color};
 use crate::common::metrics::{PoseStages, RunMetrics};
 use crate::common::run_info::RunInfo;
 use crate::common::video::VideoArgs;
@@ -71,7 +71,7 @@ fn run() -> Result<(), Box<dyn Error>> {
     // benchmark runs keep every frame, so the video waits for ffmpeg too
     let mut video = args.video.open(args.example.benchmark)?;
 
-    let frames = kinect.start()?;
+    let frames = start_color(&mut kinect)?;
 
     let (results_tx, results_rx) = std::sync::mpsc::sync_channel::<(Frame, PoseStages)>(1);
 

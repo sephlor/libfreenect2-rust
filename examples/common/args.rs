@@ -5,7 +5,7 @@ use std::error::Error;
 use std::fs;
 use std::path::PathBuf;
 
-use libfreenect2_rust::{Kinect, ReplayMode};
+use libfreenect2_rust::{FrameReceiver, Kinect, ReplayMode};
 use log::{info, warn};
 
 /// Where `view_rgb --record` saves recordings and `--replay` looks for them.
@@ -58,6 +58,12 @@ impl ExampleArgs {
         let source = format!("replay of {} in {mode:?} mode", dir.display());
         Ok((Kinect::replay(dir, mode), source))
     }
+}
+
+/// Starts the color stream only, for the examples that don't use depth.
+pub fn start_color(kinect: &mut Kinect) -> libfreenect2_rust::Result<FrameReceiver> {
+    let streams = kinect.start_streams(true, false)?;
+    Ok(streams.color.expect("color was started"))
 }
 
 /// The most recently modified directory in `output/recordings/`, so folders

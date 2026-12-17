@@ -165,7 +165,10 @@ pub enum RecvError {
 }
 
 /// Receives frames from a stream started by
-/// [`Kinect::start`](crate::Kinect::start): color [`Frame`]s by default.
+/// [`Kinect::start`](crate::Kinect::start) or
+/// [`Kinect::start_streams`](crate::Kinect::start_streams): color [`Frame`]s
+/// by default, or [`DepthFrame`](crate::DepthFrame)s as a
+/// [`DepthFrameReceiver`](crate::DepthFrameReceiver).
 ///
 /// Holds at most one frame. If it isn't taken before the next one is
 /// ready, the newer frame replaces it, except in

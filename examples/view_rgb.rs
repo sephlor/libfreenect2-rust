@@ -8,7 +8,7 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use clap::Parser;
 use log::error;
 
-use crate::common::args::{ExampleArgs, RECORDINGS};
+use crate::common::args::{ExampleArgs, RECORDINGS, start_color};
 use crate::common::metrics::RunMetrics;
 use crate::common::render;
 use crate::common::run_info::RunInfo;
@@ -53,7 +53,7 @@ fn run() -> Result<(), Box<dyn Error>> {
     let deadline = args
         .record
         .map(|secs| Instant::now() + Duration::from_secs(secs));
-    let frames = kinect.start()?;
+    let frames = start_color(&mut kinect)?;
 
     let render_result = if args.example.headless {
         // until the deadline, or the recording ends

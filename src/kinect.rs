@@ -210,8 +210,8 @@ impl Kinect {
 
     /// Plays back packets recorded with `record_to` from `dir`, through the
     /// same pipeline as a device. Nothing is read until
-    /// [`start`](Self::start), and the receiver it returns ends after the
-    /// last recorded frame.
+    /// [`start_streams`](Self::start_streams), and the receivers it returns
+    /// end after the last recorded frame. Only color can be replayed.
     pub fn replay(dir: impl Into<PathBuf>, mode: ReplayMode) -> Self {
         Self::new(Backend::Replay {
             dir: dir.into(),
@@ -227,11 +227,11 @@ impl Kinect {
         self.record_dir = Some(dir.into());
     }
 
-    /// Starts the color stream and returns the receiver for its frames. Same
-    /// as [`start_streams(true, false)`](Self::start_streams).
-    pub fn start(&mut self) -> error::Result<FrameReceiver> {
-        let streams = self.start_streams(true, false)?;
-        Ok(streams.color.expect("color was started"))
+    /// Starts the color and depth streams, like libfreenect2's `start`. Same
+    /// as [`start_streams(true, true)`](Self::start_streams), so both of the
+    /// returned [`Streams`] are `Some`.
+    pub fn start(&mut self) -> error::Result<Streams> {
+        self.start_streams(true, true)
     }
 
     /// Starts the color and/or depth streams, like libfreenect2's
