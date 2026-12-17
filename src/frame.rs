@@ -164,61 +164,69 @@ pub enum RecvError {
     Disconnected,
 }
 
-/// Receives decoded frames from a stream started by
-/// [`Kinect::start`](crate::Kinect::start).
+/// Receives frames from a stream started by
+/// [`Kinect::start`](crate::Kinect::start): color [`Frame`]s by default.
 ///
 /// Holds at most one frame. If it isn't taken before the next one is
-/// decoded, the newer frame replaces it, except in
+/// ready, the newer frame replaces it, except in
 /// [`ReplayMode::Benchmark`](crate::ReplayMode::Benchmark), where the decoder
 /// waits instead.
 ///
 /// Iterating (`for frame in &frames`) blocks like [`recv`](Self::recv) and
 /// ends when the stream does.
 #[derive(Debug)]
-pub struct FrameReceiver {
-    frames: Receiver<Frame>,
+pub struct FrameReceiver<T = Frame> {
+    frames: Receiver<T>,
+    /// Stamps the frame's `taken` time as it leaves the receiver.
+    mark_taken: fn(T) -> T,
 }
 
 impl FrameReceiver {
     pub(crate) fn new(frames: Receiver<Frame>) -> Self {
-        Self { frames }
+        Self::with_mark_taken(frames, Frame::mark_taken)
+    }
+}
+
+impl<T> FrameReceiver<T> {
+    pub(crate) fn with_mark_taken(frames: Receiver<T>, mark_taken: fn(T) -> T) -> Self {
+        Self { frames, mark_taken }
     }
 
     /// Blocks until a frame arrives or the stream ends.
-    pub fn recv(&self) -> Result<Frame, RecvError> {
-        self.frames.recv().map(Frame::mark_taken)
+    pub fn recv(&self) -> Result<T, RecvError> {
+        self.frames.recv().map(self.mark_taken)
     }
 
     /// Like [`recv`](Self::recv), but gives up after `timeout`.
-    pub fn recv_timeout(&self, timeout: Duration) -> Result<Frame, RecvError> {
-        self.frames.recv_timeout(timeout).map(Frame::mark_taken)
+    pub fn recv_timeout(&self, timeout: Duration) -> Result<T, RecvError> {
+        self.frames.recv_timeout(timeout).map(self.mark_taken)
     }
 
     /// Returns a frame if one is ready, without blocking.
-    pub fn try_recv(&self) -> Result<Frame, RecvError> {
-        self.frames.try_recv().map(Frame::mark_taken)
+    pub fn try_recv(&self) -> Result<T, RecvError> {
+        self.frames.try_recv().map(self.mark_taken)
     }
 
     /// Iterates over frames, blocking for each one, until the stream ends.
-    pub fn iter(&self) -> FrameIter<'_> {
+    pub fn iter(&self) -> FrameIter<'_, T> {
         FrameIter(self)
     }
 }
 
-impl<'a> IntoIterator for &'a FrameReceiver {
-    type Item = Frame;
-    type IntoIter = FrameIter<'a>;
+impl<'a, T> IntoIterator for &'a FrameReceiver<T> {
+    type Item = T;
+    type IntoIter = FrameIter<'a, T>;
 
-    fn into_iter(self) -> FrameIter<'a> {
+    fn into_iter(self) -> FrameIter<'a, T> {
         self.iter()
     }
 }
 
-impl IntoIterator for FrameReceiver {
-    type Item = Frame;
-    type IntoIter = FrameIntoIter;
+impl<T> IntoIterator for FrameReceiver<T> {
+    type Item = T;
+    type IntoIter = FrameIntoIter<T>;
 
-    fn into_iter(self) -> FrameIntoIter {
+    fn into_iter(self) -> FrameIntoIter<T> {
         FrameIntoIter(self)
     }
 }
@@ -226,24 +234,24 @@ impl IntoIterator for FrameReceiver {
 /// Borrowing iterator over a [`FrameReceiver`], from
 /// [`FrameReceiver::iter`]. Ends when the stream does.
 #[derive(Debug)]
-pub struct FrameIter<'a>(&'a FrameReceiver);
+pub struct FrameIter<'a, T = Frame>(&'a FrameReceiver<T>);
 
-impl Iterator for FrameIter<'_> {
-    type Item = Frame;
+impl<T> Iterator for FrameIter<'_, T> {
+    type Item = T;
 
-    fn next(&mut self) -> Option<Frame> {
+    fn next(&mut self) -> Option<T> {
         self.0.recv().ok()
     }
 }
 
 /// Owning iterator over a [`FrameReceiver`]. Ends when the stream does.
 #[derive(Debug)]
-pub struct FrameIntoIter(FrameReceiver);
+pub struct FrameIntoIter<T = Frame>(FrameReceiver<T>);
 
-impl Iterator for FrameIntoIter {
-    type Item = Frame;
+impl<T> Iterator for FrameIntoIter<T> {
+    type Item = T;
 
-    fn next(&mut self) -> Option<Frame> {
+    fn next(&mut self) -> Option<T> {
         self.0.recv().ok()
     }
 }
