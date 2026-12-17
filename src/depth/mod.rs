@@ -1,11 +1,16 @@
 // Built up over several commits and wired into Kinect at the end.
 #![allow(dead_code, unused_imports)]
 
+mod frame;
 mod parser;
+mod pipeline;
+mod process;
 mod processor;
 mod tables;
 
+pub use frame::{DepthFrame, DepthFrameReceiver};
 pub(crate) use parser::{DepthPacket, DepthStreamParser};
+pub(crate) use pipeline::DepthPipeline;
 pub(crate) use processor::CpuDepthProcessor;
 pub(crate) use tables::{DepthTables, P0Tables};
 

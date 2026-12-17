@@ -69,6 +69,17 @@ impl DepthPacket {
     pub(crate) fn completed_at(&self) -> Instant {
         self.completed_at
     }
+
+    /// A packet of all-zero measurements, completed now.
+    #[cfg(test)]
+    pub(crate) fn zeroed(sequence: u32) -> Self {
+        Self {
+            sequence,
+            timestamp: 0,
+            data: vec![0; PACKET_SIZE],
+            completed_at: Instant::now(),
+        }
+    }
 }
 
 impl DepthStreamParser {
