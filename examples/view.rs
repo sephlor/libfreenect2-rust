@@ -7,7 +7,7 @@ use std::process::ExitCode;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use clap::Parser;
-use libfreenect2_rust::RecvError;
+use libfreenect2_rust::{Frame, RecvError};
 use log::{error, info, warn};
 
 use crate::common::args::{ExampleArgs, RECORDINGS};
@@ -19,8 +19,9 @@ use crate::common::run_info::RunInfo;
 const IR_SCALE: f32 = 4500.0;
 const DEPTH_SCALE: f32 = 4500.0;
 
-/// Shows the Kinect's color, IR and depth streams like Protonect, or a
-/// recording. Depth is processed on the CPU, so run with --release.
+/// Shows the Kinect's color, IR and depth streams and the color registered
+/// to depth, like Protonect, or a recording. Depth is processed on the CPU,
+/// so run with --release.
 #[derive(Parser)]
 struct Args {
     /// Don't start the color stream
@@ -79,6 +80,17 @@ fn run() -> Result<(), Box<dyn Error>> {
     let mut color_metrics = RunMetrics::new();
     let mut depth_metrics = RunMetrics::new();
 
+    // maps depth to color when both streams run
+    let registration = if color && depth {
+        let registration = kinect.registration();
+        if registration.is_none() {
+            warn!("camera params missing, not registering");
+        }
+        registration
+    } else {
+        None
+    };
+
     let deadline = args
         .record
         .map(|secs| Instant::now() + Duration::from_secs(secs));
@@ -114,6 +126,9 @@ fn run() -> Result<(), Box<dyn Error>> {
     } else {
         let ir_pane = usize::from(color);
         let depth_pane = ir_pane + 1;
+        let registered_pane = depth_pane + 1;
+        // paired with each new depth frame, like Protonect
+        let mut latest_color: Option<Frame> = None;
         let update = |panes: &mut Panes| {
             let mut flow = ControlFlow::Continue(());
             if let Some(frames) = &color_frames {
@@ -121,6 +136,7 @@ fn run() -> Result<(), Box<dyn Error>> {
                     Ok(f) => {
                         color_metrics.record_frame(&f, None);
                         panes.upload_rgb(0, &f);
+                        latest_color = Some(f);
                     }
                     Err(RecvError::Disconnected) => flow = disconnected("color"),
                     Err(_) => {}
@@ -132,6 +148,21 @@ fn run() -> Result<(), Box<dyn Error>> {
                         depth_metrics.record(f.sequence(), f.timings());
                         panes.upload_gray(ir_pane, f.width(), f.height(), f.ir());
                         panes.upload_gray(depth_pane, f.width(), f.height(), f.depth());
+                        if let (Some(registration), Some(color)) = (&registration, &latest_color) {
+                            let start = Instant::now();
+                            match registration.apply(color, &f) {
+                                Ok(registered) => {
+                                    depth_metrics.add_stage("registration", start.elapsed());
+                                    panes.upload_rgb_bytes(
+                                        registered_pane,
+                                        f.width(),
+                                        f.height(),
+                                        registered.registered(),
+                                    );
+                                }
+                                Err(e) => warn!("registration failed: {e}"),
+                            }
+                        }
                     }
                     Err(RecvError::Disconnected) => flow = disconnected("depth"),
                     Err(_) => {}
@@ -139,7 +170,11 @@ fn run() -> Result<(), Box<dyn Error>> {
             }
             flow
         };
-        render::run_grid(layout(color, depth), update, deadline)
+        render::run_grid(
+            layout(color, depth, registration.is_some()),
+            update,
+            deadline,
+        )
     };
 
     kinect.stop()?;
@@ -167,19 +202,24 @@ fn run() -> Result<(), Box<dyn Error>> {
     render_result
 }
 
-/// Protonect's layout: color top left, IR top right, depth bottom left.
-/// With one stream, just that stream's panes.
-fn layout(color: bool, depth: bool) -> Layout {
+/// Protonect's layout: color top left, IR top right, depth bottom left,
+/// registered bottom right. With one stream, just that stream's panes.
+fn layout(color: bool, depth: bool, registered: bool) -> Layout {
     let ir_and_depth = [
         PaneFormat::Gray { scale: IR_SCALE },
         PaneFormat::Gray { scale: DEPTH_SCALE },
     ];
     match (color, depth) {
         (true, true) => Layout {
-            title: "Kinect color, IR and depth - ESC to exit",
+            title: "Kinect color, IR, depth and registered - ESC to exit",
             size: (1280.0, 720.0),
             columns: 2,
-            panes: [vec![PaneFormat::Rgb], ir_and_depth.to_vec()].concat(),
+            panes: [
+                vec![PaneFormat::Rgb],
+                ir_and_depth.to_vec(),
+                registered.then_some(PaneFormat::Rgb).into_iter().collect(),
+            ]
+            .concat(),
         },
         (true, false) => Layout {
             title: "Kinect color - ESC to exit",

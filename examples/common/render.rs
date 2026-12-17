@@ -119,16 +119,21 @@ pub(crate) struct Panes<'a> {
 impl Panes<'_> {
     /// Shows a color frame in an [`PaneFormat::Rgb`] pane.
     pub(crate) fn upload_rgb(&mut self, pane: usize, frame: &Frame) {
-        let (width, height, data, sequence) = (
-            frame.width(),
-            frame.height(),
-            frame.data(),
-            frame.sequence(),
-        );
+        self.upload_rgb_bytes(pane, frame.width(), frame.height(), frame.data());
+    }
+
+    /// Shows packed RGB pixels in an [`PaneFormat::Rgb`] pane.
+    pub(crate) fn upload_rgb_bytes(
+        &mut self,
+        pane: usize,
+        width: usize,
+        height: usize,
+        data: &[u8],
+    ) {
         let expected = width * height * RGB_BYTES_PER_PIXEL;
         if data.len() != expected {
             warn!(
-                "seq {sequence}: expected {expected} bytes, got {}",
+                "expected {expected} bytes for {width}x{height}, got {}",
                 data.len()
             );
             return;

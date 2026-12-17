@@ -48,12 +48,24 @@ impl FrameRecord {
 #[derive(Default)]
 pub struct RunMetrics {
     records: Vec<FrameRecord>,
+    /// Stages the example times itself, printed after the others.
+    extra_stages: Vec<(&'static str, Vec<Duration>)>,
 }
 
 impl RunMetrics {
     pub fn new() -> Self {
         Self {
             records: Vec::new(),
+            extra_stages: Vec::new(),
+        }
+    }
+
+    /// Records one sample of a stage the example times itself, such as
+    /// registration. Printed as its own row in the summary.
+    pub fn add_stage(&mut self, name: &'static str, duration: Duration) {
+        match self.extra_stages.iter_mut().find(|(n, _)| *n == name) {
+            Some((_, samples)) => samples.push(duration),
+            None => self.extra_stages.push((name, vec![duration])),
         }
     }
     /// How many frames were recorded.
@@ -96,6 +108,9 @@ impl RunMetrics {
         println!();
 
         print_stages(&self.records);
+        for (name, samples) in &self.extra_stages {
+            print_stats(name, &mut samples.clone());
+        }
     }
 }
 
