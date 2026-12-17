@@ -20,22 +20,23 @@ const IR_SCALE: f32 = 4500.0;
 const DEPTH_SCALE: f32 = 4500.0;
 
 /// Shows the Kinect's color, IR and depth streams and the color registered
-/// to depth, like Protonect, or a recording. Depth is processed on the CPU,
-/// so run with --release.
+/// to depth, like Protonect, or a recording of them. Depth is processed on
+/// the CPU, so run with --release.
 #[derive(Parser)]
 struct Args {
     /// Don't start the color stream
     #[arg(long, conflicts_with = "no_depth")]
     no_color: bool,
 
-    /// Don't start the depth stream. Always off when replaying, since
-    /// recordings only have color
+    /// Don't start the depth stream. Always off when replaying a recording
+    /// without depth
     #[arg(long)]
     no_depth: bool,
 
-    /// Record the Kinect's color packets to output/recordings/<unix seconds>
-    /// for SECS seconds, for replaying later without a device or for
-    /// benchmarking
+    /// Record the packets of the streams shown to
+    /// output/recordings/<unix seconds> for SECS seconds, for replaying later
+    /// without a device or for benchmarking. Depth takes about 90 MB/s of
+    /// disk
     #[arg(long, value_name = "SECS", conflicts_with = "replay")]
     record: Option<u64>,
 
@@ -64,9 +65,9 @@ fn run() -> Result<(), Box<dyn Error>> {
     let (mut kinect, source) = args.example.open()?;
 
     let color = !args.no_color;
-    let depth = !args.no_depth && !args.example.is_replay();
+    let depth = !args.no_depth && kinect.has_depth();
     if !args.no_depth && !depth {
-        info!("recordings have no depth, depth is off");
+        info!("no depth calibration or packets, depth is off");
     }
 
     let mut run_info = RunInfo::new();

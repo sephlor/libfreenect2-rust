@@ -30,11 +30,6 @@ pub struct ExampleArgs {
 }
 
 impl ExampleArgs {
-    /// Whether `--replay` was given.
-    pub fn is_replay(&self) -> bool {
-        self.replay.is_some()
-    }
-
     /// Opens the Kinect, or a replay if `--replay` was given. Also returns
     /// what was opened, for the run summary.
     pub fn open(&self) -> Result<(Kinect, String), Box<dyn Error>> {
