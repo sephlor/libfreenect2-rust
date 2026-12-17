@@ -16,7 +16,7 @@ A Rust driver for the Kinect v2, modeled on the C++ [libfreenect2](https://githu
 - **Depth on the CPU:** isochronous USB through [a fork of `nusb`](https://github.com/sephlor/nusb/tree/paroga-iso), and a port of libfreenect2's CPU depth processor whose output matches the C++ on live packets to float rounding.
 - **Registration:** a port of libfreenect2's depth-to-color mapping that gives the color seen by each depth pixel and the depth under each color pixel, bit-identical to the C++ on live frames.
 - **No frame backlog:** every handoff between threads holds at most one item, and a newer item replaces a waiting one. A slow consumer always gets the newest frame, without building up a queue or stalling USB.
-- **Record and replay:** save a session's compressed packets to disk, then play them back through the same decode pipeline without a Kinect, either live-paced or as fast as possible for benchmarking.
+- **Record and replay:** save a session's color and depth packets to disk, with when each arrived and the camera calibration, then play them back through the same decoder and depth processor without a Kinect, either at the recorded pace or as fast as possible for benchmarking.
 - **Works without a GPU:** turn off the `cuda` feature for heap buffers and CPU decoding with [`zune-jpeg`](https://crates.io/crates/zune-jpeg) (works much faster in `--release` mode).
 - **Small public API:** no USB, CUDA or channel types leak into it.
 
@@ -50,13 +50,14 @@ Frames are packed RGB and carry the device's timestamp, exposure, gain and gamma
 
 `registration.point_xyz(undistorted, row, col)` turns an undistorted pixel into a 3D point in meters, and `color_pixel(x, y, z)` maps one depth pixel. The cameras aren't synchronized, so pair frames taken close together.
 
-`Kinect::replay` plays back a recording through the same pipeline and returns the same `FrameReceiver`, which ends after the last frame. Recordings only have color for now:
+`Kinect::replay` plays back a recording through the same pipelines and returns the same receivers, which end after the last frame:
 
 ```rust
 use libfreenect2_rust::{Kinect, ReplayMode};
 
 let mut replay = Kinect::replay("output/recordings/1765000000", ReplayMode::Benchmark);
-let frames = replay.start_streams(true, false)?.color.unwrap();
+let streams = replay.start_streams(true, replay.has_depth())?;
+let frames = streams.color.unwrap();
 for frame in &frames {
     println!("seq {} decoded in {:?}", frame.sequence(), frame.timings().decode());
 }
@@ -64,7 +65,11 @@ replay.stop()?;
 println!("{}", replay.stats());
 ```
 
-`ReplayMode::Live` sends at 30 fps and, like the device, keeps only the newest packet and frame. `ReplayMode::Benchmark` sends as fast as possible and waits instead of dropping, so every frame is delivered and the drop counts in `replay.stats()` stay at zero.
+`replay.has_depth()` says whether the recording has depth: its calibration and depth packets. `registration()`, the camera params and `depth_stats()` work as on a device, from the recorded calibration.
+
+`ReplayMode::Live` (the default) sends each packet when it arrived in the recording, so color and depth stay as far apart as they were, and like the device keeps only the newest packet and frame. Recordings from before depth was recorded play at 30 fps. `ReplayMode::Benchmark` sends as fast as possible and waits instead of dropping, so every frame is delivered and the drop counts stay at zero. Each stream is read by its own source thread, so a benchmark delivers every frame of a stream as long as that stream's receiver is drained, but an app that wants both should drain both at once.
+
+A recording directory holds `packet_<sequence>.jpeg` for color, `depth_<sequence>.bin` for depth (the 10 raw subpackets, about 3 MB each, so about 90 MB/s), `index.csv` with each packet's stream, sequence, device timestamp and arrival time in microseconds since the recording started, and the raw calibration responses `ir_params.bin`, `p0_tables.bin` and `color_params.bin`.
 
 ## How it works
 
@@ -90,7 +95,7 @@ flowchart TD
     DP -->|"one slot, newest wins"| A2["Application code with DepthFrameReceiver"]
 ```
 
-The color source thread calls a `PacketSource`: the USB endpoint for a device, or `packet_<sequence>.jpeg` files for a replay. With `record_to`, it also hands each packet to a recorder thread that writes it to disk and skips packets if the disk falls behind. In `ReplayMode::Benchmark` both slots wait instead of replacing.
+The source thread calls a `PacketSource`: the USB endpoint for a device, or the recorded files for a replay. With `record_to`, the color and depth source threads also hand each packet to one recorder thread that writes it to disk and skips packets if the disk falls behind, so they never wait on it. A replay's two sources pace themselves from a start time they share, set when the first packet of either is sent. In `ReplayMode::Benchmark` every slot waits instead of replacing.
 
 The depth stream has its own pipeline of the same shape, fed by the IR endpoint's isochronous transfers. The two streams are independent after the start commands. The depth processor takes about 42 ms per frame in release on a GB10, so depth runs at about 22 fps while color keeps 30, and the depth handoff drops the packets in between.
 
@@ -145,12 +150,12 @@ cargo run --release --no-default-features --example view
 
 | Example | What it does |
 |---|---|
-| [`view`](examples/view.rs) | Color, IR, depth and the color registered to depth in one OpenGL window, laid out like libfreenect2's Protonect (Esc to exit). `--no-color` or `--no-depth` turns a stream off. `--record SECS` saves the color packets to `output/recordings/<unix seconds>/` for `SECS` seconds, then stops. Use `--release`: depth is processed on the CPU |
+| [`view`](examples/view.rs) | Color, IR, depth and the color registered to depth in one OpenGL window, laid out like libfreenect2's Protonect (Esc to exit). `--no-color` or `--no-depth` turns a stream off. `--record SECS` saves the packets of the streams shown to `output/recordings/<unix seconds>/` for `SECS` seconds, then stops. Use `--release`: depth is processed on the CPU |
 | [`info`](examples/info.rs) | Prints serial number, firmware version and color and IR camera parameters |
 | [`pose`](examples/pose.rs) | Pose estimation with a YOLO pose model, drawn over the video. Runs ONNX Runtime directly, with hand-written preprocessing, decoding of the output and NMS. Uses the CUDA execution provider, falling back to CPU. `pose [MODEL]`, defaulting to `~/dev/models/yolo26n-pose.onnx`. `--save-video [PATH]` also saves the annotated video as an MP4 through ffmpeg, using NVENC when available, to `output/saved_videos/<unix seconds>.mp4` by default. In a benchmark every frame is saved; otherwise frames are skipped while ffmpeg is busy |
 | [`pose_ultralytics`](examples/pose_ultralytics.rs) | The same through the off-the-shelf [`ultralytics-inference`](https://crates.io/crates/ultralytics-inference) crate, for comparison. Same `[MODEL]` and `--save-video` arguments. AGPL-3.0, see [License](#license) |
 
-`view`, `pose` and `pose_ultralytics` share these flags (recordings only have color, so `view` turns depth off when replaying):
+`view`, `pose` and `pose_ultralytics` share these flags (`view` shows a recording's depth when it has some):
 
 | Flag | Effect |
 |---|---|
@@ -178,13 +183,15 @@ cargo test --no-default-features   # no GPU or Kinect needed
 cargo test                         # adds the nvJPEG tests, needs an NVIDIA GPU
 ```
 
-The tests cover command encoding, response parsing, transaction validation, the one-slot handoff between pipeline threads, and on the depth side the subpacket parser, the lookup tables, the 11-bit measurement decoding and the depth pipeline, and for registration the per-pixel mapping and the occlusion filter. The GPU tests also check malformed JPEG input, and compare a full decode against both the source image and an independent CPU decoder. The nvJPEG tests currently expect version 13.3.
+The tests cover command encoding, response parsing, transaction validation, the one-slot handoff between pipeline threads, on the depth side the subpacket parser, the lookup tables, the 11-bit measurement decoding and the depth pipeline, for registration the per-pixel mapping and the occlusion filter, and for recordings the saved calibration and index, the replay order and the live pacing. The GPU tests also check malformed JPEG input, and compare a full decode against both the source image and an independent CPU decoder. The nvJPEG tests currently expect version 13.3.
 
 CI checks formatting, then builds, lints and tests without CUDA, and builds with CUDA in NVIDIA's container. It has no GPU or Kinect, so the GPU tests and streaming are checked by hand.
 
 ## Limitations
 
-- No record or replay for depth. Registration pairs the latest frames rather than matching timestamps.
+- Registration pairs the latest frames rather than matching timestamps.
+- Recording depth writes about 90 MB/s, since the packets are saved raw. Packets the disk can't keep up with are skipped and logged.
+- The index is written as packets are saved and flushed when recording stops, so a crash loses the end of it, and a replay skips packets the index doesn't list.
 - Depth is processed on the CPU only, at about 22 fps on a GB10 in release.
 - `nusb` comes from [a fork's branch](https://github.com/sephlor/nusb/tree/paroga-iso), which implements the API proposed in [PR #263](https://github.com/kevinmehall/nusb/pull/263), until isochronous support is released.
 - Decoded frames are copied back to host memory, even when the next step is on the GPU.
@@ -197,9 +204,8 @@ CI checks formatting, then builds, lints and tests without CUDA, and builds with
 
 ## Roadmap
 
-1. Record and replay for depth.
-2. Depth-aware pose: the depth and 3D position of each keypoint, using registration.
-3. Depth processing and registration on the GPU.
+1. Depth-aware pose: the depth and 3D position of each keypoint, using registration.
+2. Depth processing and registration on the GPU.
 
 After that, smaller improvements that may or may not happen:
 

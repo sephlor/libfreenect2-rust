@@ -89,68 +89,70 @@ impl IsoSource {
 impl PacketSource for IsoSource {
     type Packet = DepthPacket;
 
+    /// Waits for the next IR transfer. Returns after every transfer, with
+    /// or without a complete packet, so the source thread sees a stop even
+    /// when the device has stopped sending depth.
     fn next_packet(&mut self) -> Next<DepthPacket> {
-        loop {
-            let Some(completion) = self.endpoint.wait_next_complete(Self::POLL) else {
-                if self.last_data.elapsed() >= TIMEOUT {
-                    warn!("no ir data within {TIMEOUT:?}");
-                    self.last_data = Instant::now();
-                }
-                return Next::Nothing;
-            };
-
-            match completion.status {
-                Ok(()) => {}
-                Err(TransferError::Cancelled) => {
-                    debug!("ir transfer cancelled, stopping");
-                    return Next::Done(None);
-                }
-                Err(e @ TransferError::Disconnected) => {
-                    error!("device disconnected, stopping ir source");
-                    return Next::Done(Some(e.into()));
-                }
-                // Submit errors are reported here too. This one means the OS
-                // doesn't accept these transfers, so resubmitting can't help.
-                Err(e @ TransferError::InvalidArgument) => {
-                    error!("ir transfer rejected, stopping ir source");
-                    return Next::Done(Some(e.into()));
-                }
-                Err(e) => debug!("ir transfer failed, resubmitting: {e}"),
-            }
-
-            // libfreenect2 skips failed iso packets, but passes empty ones on:
-            // they mark subpacket boundaries. One transfer holds at most one
-            // subpacket's end, so at most one depth packet.
-            let mut packet = None;
-            let mut any_succeeded = false;
-            for data in completion.buffer.packets().flatten() {
-                any_succeeded = true;
-                self.bytes += data.len();
-                if let Some(complete) = self.parser.parse_packets(data) {
-                    packet = Some(complete);
-                }
-            }
-
-            if any_succeeded {
-                self.failed = 0;
+        let Some(completion) = self.endpoint.wait_next_complete(Self::POLL) else {
+            if self.last_data.elapsed() >= TIMEOUT {
+                warn!("no ir data within {TIMEOUT:?}");
                 self.last_data = Instant::now();
-            } else {
-                self.failed += 1;
-                // Once the queue has run dry, every transfer that follows is
-                // scheduled in the past and fails, until a new stream begins.
-                if self.failed >= NUM_XFERS {
-                    warn!("the last {NUM_XFERS} ir transfers failed, restarting the stream");
-                    self.endpoint.begin();
-                    self.failed = 0;
-                }
             }
+            return Next::Nothing;
+        };
 
-            self.log_rate();
-            self.endpoint.submit(completion.buffer);
-
-            if let Some(packet) = packet {
-                return Next::Packet(packet);
+        match completion.status {
+            Ok(()) => {}
+            Err(TransferError::Cancelled) => {
+                debug!("ir transfer cancelled, stopping");
+                return Next::Done(None);
             }
+            Err(e @ TransferError::Disconnected) => {
+                error!("device disconnected, stopping ir source");
+                return Next::Done(Some(e.into()));
+            }
+            // Submit errors are reported here too. This one means the OS
+            // doesn't accept these transfers, so resubmitting can't help.
+            Err(e @ TransferError::InvalidArgument) => {
+                error!("ir transfer rejected, stopping ir source");
+                return Next::Done(Some(e.into()));
+            }
+            Err(e) => debug!("ir transfer failed, resubmitting: {e}"),
+        }
+
+        // libfreenect2 skips failed iso packets, but passes empty ones on:
+        // they mark subpacket boundaries. One transfer holds at most one
+        // subpacket's end, so at most one depth packet.
+        let mut packet = None;
+        let mut any_succeeded = false;
+        for data in completion.buffer.packets().flatten() {
+            any_succeeded = true;
+            self.bytes += data.len();
+            if let Some(complete) = self.parser.parse_packets(data) {
+                packet = Some(complete);
+            }
+        }
+
+        if any_succeeded {
+            self.failed = 0;
+            self.last_data = Instant::now();
+        } else {
+            self.failed += 1;
+            // Once the queue has run dry, every transfer that follows is
+            // scheduled in the past and fails, until a new stream begins.
+            if self.failed >= NUM_XFERS {
+                warn!("the last {NUM_XFERS} ir transfers failed, restarting the stream");
+                self.endpoint.begin();
+                self.failed = 0;
+            }
+        }
+
+        self.log_rate();
+        self.endpoint.submit(completion.buffer);
+
+        match packet {
+            Some(packet) => Next::Packet(packet),
+            None => Next::Nothing,
         }
     }
 }
