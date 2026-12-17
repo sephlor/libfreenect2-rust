@@ -12,8 +12,8 @@ use zune_jpeg::zune_core::options::DecoderOptions;
 use crate::frame::FrameTimings;
 #[cfg(all(feature = "cuda", target_os = "linux"))]
 use crate::nvjpeg::{self, Handle, State};
+use crate::pipeline::mailbox::{Closed, Receiver, Sender};
 use crate::rgb::JpegPacket;
-use crate::rgb::mailbox::{Closed, Receiver, Sender};
 use crate::{Frame, StreamCounters, error};
 
 /// Decodes on the GPU with nvJPEG.

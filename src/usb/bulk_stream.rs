@@ -6,7 +6,8 @@ use nusb::{Endpoint, Interface};
 
 use crate::error;
 use crate::host_memory::HostPool;
-use crate::rgb::{Next, PacketSource, RgbStreamParser};
+use crate::pipeline::{Next, PacketSource};
+use crate::rgb::{JpegPacket, RgbStreamParser};
 use crate::usb::TIMEOUT;
 
 const EP_IN: u8 = 0x83;
@@ -61,7 +62,9 @@ impl UsbSource {
 }
 
 impl PacketSource for UsbSource {
-    fn next_packet(&mut self) -> Next {
+    type Packet = JpegPacket;
+
+    fn next_packet(&mut self) -> Next<JpegPacket> {
         loop {
             let Some(completion) = self.endpoint.wait_next_complete(Self::POLL) else {
                 if self.last_data.elapsed() >= TIMEOUT {

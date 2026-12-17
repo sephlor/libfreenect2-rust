@@ -5,7 +5,8 @@ use std::{fs, io};
 
 use log::{error, info, warn};
 
-use crate::rgb::{JpegPacket, Next, PacketSource, Policy};
+use crate::pipeline::{Next, PacketSource, Policy};
+use crate::rgb::JpegPacket;
 
 /// Writes color packets to disk as `packet_<sequence>.jpeg`, the format
 /// [`Kinect::replay`](crate::Kinect::replay) reads.
@@ -83,14 +84,16 @@ pub(crate) struct RecordingSource<S> {
     recorder: Recorder,
 }
 
-impl<S: PacketSource> RecordingSource<S> {
+impl<S: PacketSource<Packet = JpegPacket>> RecordingSource<S> {
     pub(crate) fn new(inner: S, recorder: Recorder) -> Self {
         Self { inner, recorder }
     }
 }
 
-impl<S: PacketSource> PacketSource for RecordingSource<S> {
-    fn next_packet(&mut self) -> Next {
+impl<S: PacketSource<Packet = JpegPacket>> PacketSource for RecordingSource<S> {
+    type Packet = JpegPacket;
+
+    fn next_packet(&mut self) -> Next<JpegPacket> {
         let next = self.inner.next_packet();
         if let Next::Packet(packet) = &next {
             self.recorder.save(packet);

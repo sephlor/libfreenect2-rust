@@ -1,14 +1,14 @@
 //! The color pipeline: a source thread and a decode thread, joined by
-//! one-slot [mailboxes](super::mailbox).
+//! one-slot [mailboxes](crate::pipeline::mailbox).
 //!
 //! ```text
 //! PacketSource -> [source thread] -> mailbox -> [decode thread] -> mailbox -> FrameReceiver
 //! ```
 //!
-//! With [`Policy::Latest`](super::Policy::Latest) a full mailbox keeps the
-//! newer item, so a slow stage never makes an earlier one wait. With
-//! [`Policy::Block`](super::Policy::Block) the sender waits instead, so every
-//! packet becomes a frame.
+//! With [`Policy::Latest`](crate::pipeline::Policy::Latest) a full mailbox
+//! keeps the newer item, so a slow stage never makes an earlier one wait.
+//! With [`Policy::Block`](crate::pipeline::Policy::Block) the sender waits
+//! instead, so every packet becomes a frame.
 //!
 //! Shutdown cascades: when the source thread returns, its sender drops, the
 //! decode thread's `recv` fails and it returns, and its sender drops, so the
@@ -18,10 +18,9 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, mpsc};
 use std::thread::{self, JoinHandle};
 
-use log::{debug, error};
-
-use crate::rgb::mailbox::{self, Closer, Sender};
-use crate::rgb::{JpegPacket, Next, PacketSource, decode};
+use crate::pipeline::mailbox::{self, Closer};
+use crate::pipeline::{PacketSource, join, run_source};
+use crate::rgb::{JpegPacket, decode};
 use crate::{Error, Frame, FrameReceiver, StreamCounters, StreamStats, error};
 
 /// Owns the source and decode threads of a color stream.
@@ -41,7 +40,9 @@ pub(crate) struct ColorPipeline {
 impl ColorPipeline {
     /// Spawns the decode thread and waits until it's ready, then spawns the
     /// source thread to read packets from `source`.
-    pub(crate) fn start(source: impl PacketSource) -> error::Result<(Self, FrameReceiver)> {
+    pub(crate) fn start(
+        source: impl PacketSource<Packet = JpegPacket>,
+    ) -> error::Result<(Self, FrameReceiver)> {
         let policy = source.policy();
         let stop = Arc::new(AtomicBool::new(false));
         let counters = Arc::new(StreamCounters::default());
@@ -117,49 +118,4 @@ impl Drop for ColorPipeline {
         // errors are logged by shutdown
         let _ = self.shutdown();
     }
-}
-
-/// Waits for a pipeline thread, if it's still there, and logs how it failed.
-fn join(handle: Option<JoinHandle<error::Result<()>>>, name: &'static str) -> error::Result<()> {
-    let Some(handle) = handle else {
-        return Ok(());
-    };
-    let result = handle.join().unwrap_or(Err(Error::ThreadPanicked(name)));
-    if let Err(e) = &result {
-        error!("{name} thread failed: {e}");
-    }
-    result
-}
-
-/// Sends packets from `source` until it's done, the decoder is gone, or
-/// `stop` is set. Returns the error the source ended with.
-fn run_source(
-    mut source: impl PacketSource,
-    packets: Sender<JpegPacket>,
-    counters: &StreamCounters,
-    stop: &AtomicBool,
-) -> error::Result<()> {
-    while !stop.load(Ordering::Relaxed) {
-        match source.next_packet() {
-            Next::Packet(packet) => {
-                counters.packet_completed();
-                match packets.send(packet) {
-                    Ok(None) => {}
-                    Ok(Some(_replaced)) => counters.packet_dropped(),
-                    Err(_) => {
-                        debug!("decoder gone, stopping source thread");
-                        return Ok(());
-                    }
-                }
-            }
-            Next::Nothing => continue,
-            Next::Done(None) => {
-                debug!("source done");
-                return Ok(());
-            }
-            Next::Done(Some(e)) => return Err(e),
-        }
-    }
-    debug!("pipeline stopped, stopping source thread");
-    Ok(())
 }

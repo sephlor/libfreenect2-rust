@@ -1,8 +1,8 @@
 use std::fmt;
 use std::time::{Duration, Instant};
 
+use crate::pipeline::mailbox::Receiver;
 use crate::rgb::JpegPacket;
-use crate::rgb::mailbox::Receiver;
 
 /// When a frame passed each stage of the library. Taken from the same clock
 /// as [`Instant::now`], so you can compare them with your own timestamps.

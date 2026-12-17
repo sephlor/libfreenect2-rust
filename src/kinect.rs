@@ -8,9 +8,10 @@ use nusb::DeviceInfo;
 use crate::camera_params::{ColorCameraParams, IrCameraParams};
 use crate::error::{self, Error};
 use crate::host_memory::HostPool;
+use crate::pipeline::PacketSource;
 use crate::protocol::{Command, CommandTransaction, response};
 use crate::replay::ReplaySource;
-use crate::rgb::{ColorPipeline, PacketSource};
+use crate::rgb::{ColorPipeline, JpegPacket};
 use crate::usb::bulk_stream::UsbSource;
 use crate::usb::recorder::{Recorder, RecordingSource};
 use crate::usb::{self, DeviceHandle};
@@ -257,7 +258,7 @@ impl Kinect {
 
     fn start_pipeline(
         &mut self,
-        source: impl PacketSource,
+        source: impl PacketSource<Packet = JpegPacket>,
         recorder: Option<Recorder>,
     ) -> error::Result<FrameReceiver> {
         let (color_pipeline, frames) = match recorder {

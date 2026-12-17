@@ -77,7 +77,8 @@ The source thread calls a `PacketSource`: the USB endpoint for a device, or `pac
 |---|---|
 | [`usb`](src/usb) | Find, reset and open the device; control requests; the USB packet source; recording packets to disk |
 | [`protocol`](src/protocol) | Encode commands, run transactions, parse responses |
-| [`rgb`](src/rgb) | Reassemble JPEG frames from bulk chunks ([packet format](docs/rgb-packet-format.md)); the color pipeline, its one-slot mailbox, and the GPU and CPU decode loops |
+| [`rgb`](src/rgb) | Reassemble JPEG frames from bulk chunks ([packet format](docs/rgb-packet-format.md)); the color pipeline and the GPU and CPU decode loops |
+| [`pipeline`](src/pipeline) | What pipelines share: the `PacketSource` trait and source thread loop, and the one-slot mailbox between threads |
 | [`host_memory`](src/host_memory) | Pinned CUDA pool or plain heap, behind the same interface |
 | [`nvjpeg`](src/nvjpeg) | Raw bindings and the safe wrapper |
 | [`frame`](src/frame.rs) | `Frame`, `FrameTimings` and `FrameReceiver` |

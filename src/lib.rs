@@ -27,6 +27,7 @@ mod host_memory;
 mod kinect;
 #[cfg(all(feature = "cuda", target_os = "linux"))]
 mod nvjpeg;
+mod pipeline;
 mod protocol;
 mod replay;
 mod rgb;

@@ -5,7 +5,7 @@ use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
 use crate::RecvError;
-use crate::rgb::Policy;
+use crate::pipeline::Policy;
 
 /// Creates a one-slot channel. `policy` decides what [`Sender::send`] does
 /// when the slot is still full.

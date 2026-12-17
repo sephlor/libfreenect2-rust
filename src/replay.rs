@@ -7,7 +7,8 @@ use std::{fs, io};
 use log::{debug, error, info, warn};
 
 use crate::host_memory::HostPool;
-use crate::rgb::{JpegPacket, Next, PacketSource, Policy};
+use crate::pipeline::{Next, PacketSource, Policy};
+use crate::rgb::JpegPacket;
 use crate::{Error, error};
 
 /// How fast a replay from [`Kinect::replay`](crate::Kinect::replay) sends
@@ -108,7 +109,9 @@ impl ReplaySource {
 }
 
 impl PacketSource for ReplaySource {
-    fn next_packet(&mut self) -> Next {
+    type Packet = JpegPacket;
+
+    fn next_packet(&mut self) -> Next<JpegPacket> {
         let Some((sequence, path)) = self.paths.next() else {
             debug!("replayed the last packet");
             return Next::Done(None);
