@@ -95,6 +95,16 @@ pub enum Error {
     #[error("no depth calibration: not read at open (see the log), or this is a replay")]
     MissingDepthCalibration,
 
+    /// A frame passed to [`Registration::apply`](crate::Registration::apply)
+    /// has the wrong size.
+    #[error("frame is {got:?}, expected {expected:?} (width, height)")]
+    FrameSize {
+        /// Expected width and height.
+        expected: (usize, usize),
+        /// Width and height of the frame.
+        got: (usize, usize),
+    },
+
     /// The decode thread stopped before it was ready.
     #[error("decoder setup failed")]
     DecoderSetup,
