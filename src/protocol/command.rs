@@ -23,9 +23,12 @@ impl Command {
     const CAMERA_PARAMS_LEN_MAX: u32 = 0x1C_00_00;
     // The total bytes in libfreenect2's RgbCameraParamsResponse (response.h:176-218)
     const COLOR_CAMERA_PARAMS_RESPONSE: u32 = 12981;
+    // The total bytes in libfreenect2's DepthCameraParamsResponse (response.h:260-297)
+    const DEPTH_CAMERA_PARAMS_RESPONSE: u32 = 92;
     const STATUS_LEN: u32 = 0x04;
 
     const SERIAL_NUMBER_PAGE: u32 = 0x01;
+    const DEPTH_CAMERA_PARAM: u32 = 0x03;
     const COLOR_CAMERA_PARAM: u32 = 0x04;
 
     pub(super) fn max_response_len(&self) -> usize {
@@ -84,6 +87,15 @@ impl Command {
             max_response_len: Self::CAMERA_PARAMS_LEN_MAX,
             min_response_len: Self::COLOR_CAMERA_PARAMS_RESPONSE,
             params: vec![Self::COLOR_CAMERA_PARAM],
+        }
+    }
+
+    pub(crate) fn read_depth_camera_params() -> Self {
+        Self {
+            id: Self::READ_DATA_PAGE,
+            max_response_len: Self::CAMERA_PARAMS_LEN_MAX,
+            min_response_len: Self::DEPTH_CAMERA_PARAMS_RESPONSE,
+            params: vec![Self::DEPTH_CAMERA_PARAM],
         }
     }
 

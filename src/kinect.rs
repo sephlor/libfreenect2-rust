@@ -5,7 +5,7 @@ use std::time::Duration;
 use log::{debug, error, info, warn};
 use nusb::DeviceInfo;
 
-use crate::camera_params::ColorCameraParams;
+use crate::camera_params::{ColorCameraParams, IrCameraParams};
 use crate::error::{self, Error};
 use crate::host_memory::HostPool;
 use crate::protocol::{Command, CommandTransaction, response};
@@ -75,6 +75,7 @@ struct Device {
     serial: String,
     firmware: Option<String>,
     color_camera_params: Option<ColorCameraParams>,
+    ir_camera_params: Option<IrCameraParams>,
 }
 
 impl Kinect {
@@ -111,6 +112,12 @@ impl Kinect {
     /// is a replay.
     pub fn color_camera_params(&self) -> Option<&ColorCameraParams> {
         self.device()?.color_camera_params.as_ref()
+    }
+
+    /// IR (depth) camera parameters, or `None` if they couldn't be read or
+    /// this is a replay.
+    pub fn ir_camera_params(&self) -> Option<&IrCameraParams> {
+        self.device()?.ir_camera_params.as_ref()
     }
 
     /// Opens the Kinect with this serial number (see [`list_kinects`]).
@@ -152,8 +159,7 @@ impl Kinect {
         let _ = tx.execute(&Command::read_hardware_info())?;
         let firmware_bytes = tx.execute(&Command::read_firmware_versions());
         let serial_bytes = tx.execute(&Command::read_serial_number());
-        // TODO: ReadDepthCameraParametersCommand
-        // TODO: setIrCameraParams (used for registration?)
+        let ir_params_bytes = tx.execute(&Command::read_depth_camera_params());
         // TODO: ReadP0TablesCommand
         // TODO: something about getDepthPacketProcessor()->loadP0TablesFromCommandResponse
         let params_bytes = tx.execute(&Command::read_color_camera_params());
@@ -169,6 +175,10 @@ impl Kinect {
                 from serial number {serial} in device protocol"
             );
         }
+        let ir_camera_params = response::parse_ir_camera_params(&ir_params_bytes?);
+        if ir_camera_params.is_none() {
+            warn!("failed to read IR camera params");
+        }
         let color_camera_params = response::parse_color_camera_params(&params_bytes?);
         if color_camera_params.is_none() {
             warn!("failed to read color camera params");
@@ -180,6 +190,7 @@ impl Kinect {
             serial,
             firmware,
             color_camera_params,
+            ir_camera_params,
         };
         Ok(Self::new(Backend::Device(Box::new(device))))
     }

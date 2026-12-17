@@ -81,7 +81,7 @@ The source thread calls a `PacketSource`: the USB endpoint for a device, or `pac
 | [`host_memory`](src/host_memory) | Pinned CUDA pool or plain heap, behind the same interface |
 | [`nvjpeg`](src/nvjpeg) | Raw bindings and the safe wrapper |
 | [`frame`](src/frame.rs) | `Frame`, `FrameTimings` and `FrameReceiver` |
-| [`camera_params`](src/camera_params.rs) | `ColorCameraParams`, read from the device on open |
+| [`camera_params`](src/camera_params.rs) | `ColorCameraParams` and `IrCameraParams`, read from the device on open |
 | [`drop_counters`](src/drop_counters.rs) | Packet and frame counters, and the public `StreamStats` |
 | [`kinect`](src/kinect.rs) | Device and replay lifecycle and the public `Kinect` type |
 | [`replay`](src/replay.rs) | Reading recorded packets, and the public `ReplayMode` |
@@ -119,7 +119,7 @@ cargo run --release --no-default-features --example view_rgb
 | Example | What it does |
 |---|---|
 | [`view_rgb`](examples/view_rgb.rs) | Video in an OpenGL window (Esc to exit). `--record SECS` saves the packets to `output/recordings/<unix seconds>/` for `SECS` seconds, then stops |
-| [`info`](examples/info.rs) | Prints serial number, firmware version and color camera parameters |
+| [`info`](examples/info.rs) | Prints serial number, firmware version and color and IR camera parameters |
 | [`pose`](examples/pose.rs) | Pose estimation with a YOLO pose model, drawn over the video. Runs ONNX Runtime directly, with hand-written preprocessing, decoding of the output and NMS. Uses the CUDA execution provider, falling back to CPU. `pose [MODEL]`, defaulting to `~/dev/models/yolo26n-pose.onnx`. `--save-video [PATH]` also saves the annotated video as an MP4 through ffmpeg, using NVENC when available, to `output/saved_videos/<unix seconds>.mp4` by default. In a benchmark every frame is saved; otherwise frames are skipped while ffmpeg is busy |
 | [`pose_ultralytics`](examples/pose_ultralytics.rs) | The same through the off-the-shelf [`ultralytics-inference`](https://crates.io/crates/ultralytics-inference) crate, for comparison. Same `[MODEL]` and `--save-video` arguments. AGPL-3.0, see [License](#license) |
 

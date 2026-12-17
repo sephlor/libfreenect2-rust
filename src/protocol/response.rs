@@ -1,5 +1,5 @@
 use super::{read_f32_from_offset, read_u32_from_offset};
-use crate::camera_params::ColorCameraParams;
+use crate::camera_params::{ColorCameraParams, IrCameraParams};
 
 pub(crate) fn parse_serial(data: &[u8]) -> String {
     data.iter()
@@ -58,6 +58,24 @@ pub(crate) fn parse_color_camera_params(bytes: &[u8]) -> Option<ColorCameraParam
         my_x1y0: words[22],
         my_x0y1: words[23],
         my_x0y0: words[24],
+    })
+}
+
+/// Layout from libfreenect2's DepthCameraParamsResponse (response.h:260-297):
+/// fx, fy, unknown0, cx, cy, k1, k2, p1, p2, k3, then 13 unknown floats.
+pub(crate) fn parse_ir_camera_params(bytes: &[u8]) -> Option<IrCameraParams> {
+    let word = |i: usize| read_f32_from_offset(bytes, i * 4);
+
+    Some(IrCameraParams {
+        fx: word(0)?,
+        fy: word(1)?,
+        cx: word(3)?,
+        cy: word(4)?,
+        k1: word(5)?,
+        k2: word(6)?,
+        p1: word(7)?,
+        p2: word(8)?,
+        k3: word(9)?,
     })
 }
 
@@ -164,4 +182,30 @@ mod tests {
     }
 
     // TODO: add unit tests for color camera params
+
+    #[test]
+    fn parse_ir_camera_params_bytes() {
+        let words: [f32; 23] = [
+            365.0, 366.0, 0.0, 256.5, 207.5, 0.09, -0.27, 0.001, 0.002, 0.09, 0.0, 0.0, 0.0, 0.0,
+            0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0,
+        ];
+        let bytes: Vec<u8> = words.iter().flat_map(|w| w.to_le_bytes()).collect();
+
+        let params = parse_ir_camera_params(&bytes).unwrap();
+
+        assert_eq!(params.fx, 365.0);
+        assert_eq!(params.fy, 366.0);
+        assert_eq!(params.cx, 256.5);
+        assert_eq!(params.cy, 207.5);
+        assert_eq!(params.k1, 0.09);
+        assert_eq!(params.k2, -0.27);
+        assert_eq!(params.p1, 0.001);
+        assert_eq!(params.p2, 0.002);
+        assert_eq!(params.k3, 0.09);
+    }
+
+    #[test]
+    fn parse_ir_camera_params_too_short() {
+        assert!(parse_ir_camera_params(&[0; 39]).is_none());
+    }
 }

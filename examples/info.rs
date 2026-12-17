@@ -20,6 +20,7 @@ fn main() -> Result<(), Box<dyn Error>> {
         "color camera params: {:?}",
         kinect.color_camera_params().unwrap()
     );
+    println!("IR camera params: {:?}", kinect.ir_camera_params().unwrap());
 
     kinect.close()?;
     Ok(())

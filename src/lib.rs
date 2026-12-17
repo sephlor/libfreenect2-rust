@@ -31,7 +31,7 @@ mod replay;
 mod rgb;
 mod usb;
 
-pub use camera_params::ColorCameraParams;
+pub use camera_params::{ColorCameraParams, IrCameraParams};
 pub(crate) use drop_counters::StreamCounters;
 pub use drop_counters::StreamStats;
 pub use error::{Error, Result, UsbError};
