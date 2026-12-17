@@ -1,4 +1,4 @@
-use std::sync::mpsc::{Receiver, SyncSender};
+use std::sync::mpsc::SyncSender;
 use std::time::Instant;
 
 #[cfg(feature = "cuda")]
@@ -12,8 +12,9 @@ use zune_jpeg::zune_core::options::DecoderOptions;
 use crate::frame::FrameTimings;
 #[cfg(feature = "cuda")]
 use crate::nvjpeg::{self, Handle, State};
-use crate::rgb::{Closed, JpegPacket, Sink};
-use crate::{DropPolicy, Frame, error};
+use crate::rgb::JpegPacket;
+use crate::rgb::mailbox::{Closed, Receiver, Sender};
+use crate::{Frame, StreamCounters, error};
 
 /// Decodes on the GPU with nvJPEG.
 ///
@@ -24,8 +25,8 @@ use crate::{DropPolicy, Frame, error};
 #[cfg(feature = "cuda")]
 pub(crate) fn run_gpu(
     packets: Receiver<JpegPacket>,
-    frames: Sink<Frame>,
-    policy: DropPolicy,
+    frames: Sender<Frame>,
+    counters: &StreamCounters,
     ready: SyncSender<()>,
 ) -> error::Result<()> {
     // Retains device 0's primary context, the same one HostPool uses, so the
@@ -42,7 +43,7 @@ pub(crate) fn run_gpu(
     let mut output_buffer: Option<DeviceBuffer<u8>> = None;
 
     info!("decoding on the GPU (nvJPEG {major}.{minor}.{patch})");
-    for packet in packets {
+    while let Ok(packet) = packets.recv() {
         let decode_start = Instant::now();
 
         let jpeg_bytes = packet.jpeg_data();
@@ -89,7 +90,7 @@ pub(crate) fn run_gpu(
 
         let frame = Frame::new(&packet, info.width, info.height, data, timings);
 
-        if send(&frames, frame, policy).is_err() {
+        if send(&frames, counters, frame).is_err() {
             break;
         }
     }
@@ -103,15 +104,15 @@ pub(crate) fn run_gpu(
 #[cfg_attr(feature = "cuda", allow(dead_code))]
 pub(crate) fn run_cpu(
     packets: Receiver<JpegPacket>,
-    frames: Sink<Frame>,
-    policy: DropPolicy,
+    frames: Sender<Frame>,
+    counters: &StreamCounters,
     ready: SyncSender<()>,
 ) -> error::Result<()> {
     let options = DecoderOptions::default().jpeg_set_out_colorspace(ColorSpace::RGB);
     let _ = ready.send(());
 
     info!("decoding on the CPU (zune-jpeg)");
-    for packet in packets {
+    while let Ok(packet) = packets.recv() {
         let decode_start = Instant::now();
         let mut decoder = JpegDecoder::new_with_options(ZCursor::new(packet.jpeg_data()), options);
 
@@ -150,7 +151,7 @@ pub(crate) fn run_cpu(
             timings,
         );
 
-        if send(&frames, frame, policy).is_err() {
+        if send(&frames, counters, frame).is_err() {
             break;
         }
     }
@@ -158,12 +159,19 @@ pub(crate) fn run_cpu(
     Ok(())
 }
 
-/// Sends a decoded frame the way the frame policy says. `Err` means stop
-/// decoding: the receiver is gone or the pipeline stopped.
-fn send(frames: &Sink<Frame>, frame: Frame, policy: DropPolicy) -> Result<(), Closed> {
-    let sent = frames.send(frame, policy);
-    if sent.is_err() {
-        debug!("frame receiver disconnected or pipeline stopped, stopping decoder");
+/// Sends a decoded frame and counts it. `Err` means stop decoding: the
+/// receiver is gone or the pipeline stopped.
+fn send(frames: &Sender<Frame>, counters: &StreamCounters, frame: Frame) -> Result<(), Closed> {
+    counters.frame_decoded();
+    match frames.send(frame) {
+        Ok(None) => Ok(()),
+        Ok(Some(_replaced)) => {
+            counters.frame_dropped();
+            Ok(())
+        }
+        Err(closed) => {
+            debug!("frame receiver disconnected or pipeline stopped, stopping decoder");
+            Err(closed)
+        }
     }
-    sent
 }

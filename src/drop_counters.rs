@@ -37,20 +37,21 @@ impl StreamCounters {
     }
 }
 
-/// How many packets and frames a stream produced, and how many it dropped
-/// because the next stage was still busy. Counts reset on each `start`.
+/// How many packets and frames a stream produced, and how many were replaced
+/// by a newer one because the next stage was still busy. Counts reset on
+/// each `start`.
 #[derive(Default, Debug, Clone, Copy)]
 #[non_exhaustive]
 pub struct StreamStats {
     /// Complete JPEG packets handed to the decoder, including dropped ones.
     pub packets_completed: u64,
-    /// Complete JPEG packets dropped before decoding, because the decode
-    /// thread was busy and another packet was already waiting for it.
+    /// Complete JPEG packets dropped before decoding: the decode thread was
+    /// busy, and a newer packet replaced this one while it waited.
     pub packets_dropped: u64,
     /// Frames the decoder produced, including dropped ones.
     pub frames_decoded: u64,
-    /// Decoded frames dropped because the previous frame hadn't been taken
-    /// from the [`FrameReceiver`](crate::FrameReceiver) yet.
+    /// Decoded frames dropped because a newer frame replaced them before
+    /// they were taken from the [`FrameReceiver`](crate::FrameReceiver).
     pub frames_dropped: u64,
 }
 
@@ -67,10 +68,4 @@ impl fmt::Display for StreamStats {
             self.frames_dropped, self.frames_decoded
         )
     }
-}
-
-#[derive(Debug, PartialEq, Clone, Copy)]
-pub(crate) enum DropPolicy {
-    Drop,
-    Block,
 }

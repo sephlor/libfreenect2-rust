@@ -56,6 +56,11 @@ impl RunMetrics {
             records: Vec::new(),
         }
     }
+    /// How many frames were recorded.
+    pub fn frame_count(&self) -> usize {
+        self.records.len()
+    }
+
     pub fn record_frame(&mut self, frame: &Frame, pose: Option<PoseStages>) {
         self.records.push(FrameRecord::new(frame, pose));
     }

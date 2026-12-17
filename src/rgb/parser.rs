@@ -7,6 +7,7 @@ use std::time::Instant;
 
 use log::{error, trace, warn};
 
+use crate::error;
 use crate::host_memory::{HostBuffer, HostPool};
 use crate::protocol::read_u32_from_offset;
 
@@ -85,18 +86,12 @@ impl JpegPacket {
         self.completed_at
     }
 
-    pub(crate) fn from_jpeg(pool: &HostPool, sequence: u32, data: &[u8]) -> Option<Self> {
-        let mut jpeg_data = match pool.alloc(data.len()) {
-            Ok(buffer) => buffer,
-            Err(e) => {
-                error!("buffer failed: {e}");
-                return None;
-            }
-        };
+    pub(crate) fn from_jpeg(pool: &HostPool, sequence: u32, data: &[u8]) -> error::Result<Self> {
+        let mut jpeg_data = pool.alloc(data.len())?;
 
         let _ = jpeg_data.extend_from_slice(data);
 
-        Some(JpegPacket::new(sequence, jpeg_data))
+        Ok(JpegPacket::new(sequence, jpeg_data))
     }
 
     fn new(sequence: u32, jpeg_data: HostBuffer) -> Self {

@@ -1,18 +1,23 @@
 mod common;
 
 use std::error::Error;
+use std::path::PathBuf;
 use std::process::ExitCode;
 use std::sync::mpsc::TryRecvError;
 use std::time::{Duration, Instant};
 
+use clap::Parser;
 use common::render;
 use image::EncodableLayout;
-use libfreenect2_rust::{Frame, Kinect, RecvError};
+use libfreenect2_rust::{Frame, RecvError};
 use log::{error, info};
 use ultralytics_inference::YOLOModel;
 use ultralytics_inference::annotate::AnnotateOptions;
 
+use crate::common::args::ExampleArgs;
 use crate::common::metrics::{PoseStages, RunMetrics};
+use crate::common::run_info::RunInfo;
+use crate::common::video::VideoArgs;
 
 fn main() -> ExitCode {
     env_logger::Builder::new()
@@ -31,12 +36,24 @@ fn main() -> ExitCode {
     }
 }
 
+/// Draws pose skeletons on the Kinect's color stream, or on a recording.
+#[derive(Parser)]
+struct Args {
+    /// ONNX pose model [default: ~/dev/models/yolo26n-pose.onnx]
+    model: Option<PathBuf>,
+    #[command(flatten)]
+    example: ExampleArgs,
+    #[command(flatten)]
+    video: VideoArgs,
+}
+
 fn run() -> Result<(), Box<dyn Error>> {
-    let mut kinect = Kinect::open_default()?;
+    let args = Args::parse();
+    let (mut kinect, source) = args.example.open()?;
     let mut metrics = RunMetrics::new();
 
-    let model_path = match std::env::args_os().nth(1) {
-        Some(path) => std::path::PathBuf::from(path),
+    let model_path = match args.model {
+        Some(path) => path,
         None => std::env::home_dir()
             .ok_or("could not determine home directory")?
             .join("dev/models/yolo26n-pose.onnx"),
@@ -44,6 +61,15 @@ fn run() -> Result<(), Box<dyn Error>> {
     let mut model = YOLOModel::load(&model_path)?;
 
     info!("inference on: {}", model.execution_provider());
+
+    let mut run_info = RunInfo::new();
+    run_info.add("pipeline", "ultralytics");
+    run_info.add("execution provider", model.execution_provider());
+    run_info.add("model", model_path.display());
+    run_info.add("source", source);
+
+    // benchmark runs keep every frame, so the video waits for ffmpeg too
+    let mut video = args.video.open(args.example.benchmark)?;
 
     let frames = kinect.start()?;
 
@@ -97,22 +123,40 @@ fn run() -> Result<(), Box<dyn Error>> {
         }
     });
 
-    let next_frame = {
-        let metrics = &mut metrics;
-        move || {
-            let (f, pose) = results_rx.try_recv().map_err(|e| match e {
-                TryRecvError::Empty => RecvError::Empty,
-                TryRecvError::Disconnected => RecvError::Disconnected,
-            })?;
+    let render_result = if args.example.headless {
+        // until the inference thread finishes
+        for (f, pose) in results_rx {
             metrics.record_frame(&f, Some(pose));
-            Ok(f)
+            if let Some(video) = &mut video {
+                video.write(&f);
+            }
         }
+        Ok(())
+    } else {
+        let next_frame = {
+            let metrics = &mut metrics;
+            let video = &mut video;
+            move || {
+                let (f, pose) = results_rx.try_recv().map_err(|e| match e {
+                    TryRecvError::Empty => RecvError::Empty,
+                    TryRecvError::Disconnected => RecvError::Disconnected,
+                })?;
+                metrics.record_frame(&f, Some(pose));
+                if let Some(video) = video.as_mut() {
+                    video.write(&f);
+                }
+                Ok(f)
+            }
+        };
+        render::run(next_frame, None)
     };
-
-    let render_result = render::run(next_frame, None);
 
     kinect.stop()?;
 
+    if let Some(video) = video {
+        run_info.add("video", video.finish());
+    }
+    run_info.print(&[("frames", metrics.frame_count().to_string())]);
     metrics.print_summary(kinect.stats());
     let _ = inference.join();
 

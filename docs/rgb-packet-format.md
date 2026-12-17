@@ -82,7 +82,7 @@ aligned. C++ needs `__attribute__((packed))` for that; decoding with
 
 ## 4. Accumulating a frame
 
-USB transfers are 16 KB: `BulkStream::XFER_SIZE = 0x4000` in
+USB transfers are 16 KB: `XFER_SIZE = 0x4000` in
 [`src/usb/bulk_stream.rs`](../src/usb/bulk_stream.rs). The C++ uses the same
 `rgb_xfer_size` on Linux (`libfreenect2.cpp:847`; 1 MB on Windows, overridable
 with `LIBFREENECT2_RGB_TRANSFER_SIZE`). One frame spans many transfers.
@@ -108,8 +108,9 @@ What `parse_packets` does:
   `magic_jpeg` at offsets 0 and 4 with `read_u32_from_offset`. If
   `magic_jpeg == MAGIC_JPEG`, start a new `JpegPacket`. Its `jpeg_data` is a
   `HostBuffer` from `pool.alloc(BUFFER_SIZE)` (4 MB), holding
-  `data[RGB_HEADER_SIZE..]`. If the allocation fails ("buffer failed"), or the
-  magic doesn't match, ignore the chunk.
+  `data[RGB_HEADER_SIZE..]`. If the allocation fails ("buffer failed"), the
+  copy fails ("buffer overflow!"), or the magic doesn't match, ignore the
+  chunk.
 - **Packet in progress**: `self.packet.take()` moves the packet out, then
   `RawRgbPacketFooter::from_bytes(data)` checks the last `RGB_FOOTER_SIZE`
   bytes of *this chunk*.
@@ -199,7 +200,8 @@ logs "buffer overflow!" instead.
    succeed.
 4. `FF D9` found within the last 0–3 positions (section 6).
 5. Valid: truncate to `eoi`, set `jpeg_data_length`, copy `timestamp`,
-   `exposure`, `gain`, `gamma` from the footer, return `Some(packet)`.
+   `exposure`, `gain`, `gamma` from the footer, stamp `completed_at` (it
+   becomes `FrameTimings::packet_complete`), return `Some(packet)`.
 
 ## Name map (Rust ↔ C++)
 
