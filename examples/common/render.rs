@@ -1,10 +1,15 @@
 //! Window and rendering on the main thread: winit for the window and events,
 //! glutin for the GL context, glow for GL calls.
 //!
+//! The window is a grid of panes, each showing one image: packed RGB, or one
+//! float channel drawn as gray. [`run`] is the one-pane color window;
+//! [`run_grid`] lays out several.
+//!
 //! winit owns the loop: `run_app` takes over the main thread and calls the
 //! `ApplicationHandler` methods on `App` as events arrive.
 use std::error::Error;
 use std::num::NonZeroU32;
+use std::ops::ControlFlow;
 use std::time::Instant;
 
 use glow::HasContext;
@@ -27,7 +32,7 @@ use winit::raw_window_handle::HasWindowHandle;
 use winit::window::{Window, WindowId};
 
 /// Covers the viewport with one oversized triangle, so no vertex buffer is
-/// needed. V is flipped because JPEG rows start at the top and GL's start at
+/// needed. V is flipped because image rows start at the top and GL's start at
 /// the bottom.
 const VERTEX_SHADER: &str = r#"#version 330 core
 out vec2 uv;
@@ -39,43 +44,123 @@ void main() {
 }
 "#;
 
+/// RGB as is, or the red channel divided by `scale` as gray (like
+/// Protonect's gray shader).
 const FRAGMENT_SHADER: &str = r#"#version 330 core
 in vec2 uv;
 out vec4 color;
 uniform sampler2D image;
+uniform bool gray;
+uniform float scale;
 
 void main() {
-    color = vec4(texture(image, uv).rgb, 1.0);
+    if (gray) {
+        color = vec4(vec3(texture(image, uv).r / scale), 1.0);
+    } else {
+        color = vec4(texture(image, uv).rgb, 1.0);
+    }
 }
 "#;
 
 const RGB_BYTES_PER_PIXEL: usize = 3;
 
+/// What a pane shows.
+#[derive(Clone, Copy, Debug)]
+pub(crate) enum PaneFormat {
+    /// Packed RGB, 3 bytes per pixel.
+    Rgb,
+    /// One `f32` per pixel, drawn as gray `value / scale`.
+    #[allow(dead_code)] // for the IR and depth panes, next commit
+    Gray { scale: f32 },
+}
+
+/// The window: its title, starting size, and panes in rows of `columns`,
+/// left to right, top to bottom.
+pub(crate) struct Layout {
+    pub title: &'static str,
+    pub size: (f64, f64),
+    pub columns: usize,
+    pub panes: Vec<PaneFormat>,
+}
+
 struct App<F> {
+    layout: Layout,
     renderer: Option<Renderer>,
-    next_frame: F,
+    update: F,
     deadline: Option<Instant>,
+}
+
+struct Pane {
+    format: PaneFormat,
+    texture: glow::Texture,
+    /// Allocated texture size, `None` until the first image arrives.
+    image_size: Option<(i32, i32)>,
 }
 
 struct Renderer {
     gl: glow::Context,
     program: glow::Program,
+    gray_location: Option<glow::UniformLocation>,
+    scale_location: Option<glow::UniformLocation>,
     // Core profile requires a bound VAO to draw, even with no vertex data.
     vertex_array: glow::VertexArray,
-    texture: glow::Texture,
-    /// Allocated texture size, `None` until the first frame arrives.
-    image_size: Option<(i32, i32)>,
+    panes: Vec<Pane>,
+    columns: usize,
     surface: Surface<WindowSurface>,
     context: PossiblyCurrentContext,
     // Drops last
     window: Window,
 }
 
+/// Handed to the update closure on each redraw, to upload new images.
+pub(crate) struct Panes<'a> {
+    renderer: &'a mut Renderer,
+}
+
+impl Panes<'_> {
+    /// Shows a color frame in an [`PaneFormat::Rgb`] pane.
+    pub(crate) fn upload_rgb(&mut self, pane: usize, frame: &Frame) {
+        let (width, height, data, sequence) = (
+            frame.width(),
+            frame.height(),
+            frame.data(),
+            frame.sequence(),
+        );
+        let expected = width * height * RGB_BYTES_PER_PIXEL;
+        if data.len() != expected {
+            warn!(
+                "seq {sequence}: expected {expected} bytes, got {}",
+                data.len()
+            );
+            return;
+        }
+        self.renderer.upload(pane, width, height, data);
+    }
+
+    /// Shows one float per pixel in a [`PaneFormat::Gray`] pane.
+    #[allow(dead_code)] // for the IR and depth panes, next commit
+    pub(crate) fn upload_gray(&mut self, pane: usize, width: usize, height: usize, data: &[f32]) {
+        if data.len() != width * height {
+            warn!(
+                "expected {} values for {width}x{height}, got {}",
+                width * height,
+                data.len()
+            );
+            return;
+        }
+        // SAFETY: f32 has no padding and any byte is a valid u8, so the
+        // floats can be viewed as their bytes for the upload.
+        let bytes =
+            unsafe { std::slice::from_raw_parts(data.as_ptr().cast::<u8>(), size_of_val(data)) };
+        self.renderer.upload(pane, width, height, bytes);
+    }
+}
+
 impl Renderer {
-    fn new(event_loop: &ActiveEventLoop) -> Self {
+    fn new(event_loop: &ActiveEventLoop, layout: &Layout) -> Self {
         let attributes = Window::default_attributes()
-            .with_title("Kinect RGB - ESC to exit")
-            .with_inner_size(LogicalSize::new(960.0, 540.0));
+            .with_title(layout.title)
+            .with_inner_size(LogicalSize::new(layout.size.0, layout.size.1));
 
         let (window, config) = DisplayBuilder::new()
             .with_window_attributes(Some(attributes))
@@ -123,79 +208,97 @@ impl Renderer {
         info!("window opened, GL {version}");
 
         // SAFETY: the context is current on this thread.
-        let (program, vertex_array, texture) = unsafe {
+        let (program, gray_location, scale_location, vertex_array, panes) = unsafe {
             let program = create_program(&gl);
+            let gray_location = gl.get_uniform_location(program, "gray");
+            let scale_location = gl.get_uniform_location(program, "scale");
             let vertex_array = gl
                 .create_vertex_array()
                 .expect("failed to create vertex array");
-            let texture = gl.create_texture().expect("failed to create texture");
 
             gl.use_program(Some(program));
             gl.bind_vertex_array(Some(vertex_array));
-            gl.bind_texture(glow::TEXTURE_2D, Some(texture));
-            for (parameter, value) in [
-                (glow::TEXTURE_MIN_FILTER, glow::LINEAR),
-                (glow::TEXTURE_MAG_FILTER, glow::LINEAR),
-                (glow::TEXTURE_WRAP_S, glow::CLAMP_TO_EDGE),
-                (glow::TEXTURE_WRAP_T, glow::CLAMP_TO_EDGE),
-            ] {
-                gl.tex_parameter_i32(glow::TEXTURE_2D, parameter, value as i32);
-            }
+            let panes = layout
+                .panes
+                .iter()
+                .map(|&format| {
+                    let texture = gl.create_texture().expect("failed to create texture");
+                    gl.bind_texture(glow::TEXTURE_2D, Some(texture));
+                    // Float textures aren't filterable everywhere, and
+                    // Protonect shows raw depth texels too.
+                    let filter = match format {
+                        PaneFormat::Rgb => glow::LINEAR,
+                        PaneFormat::Gray { .. } => glow::NEAREST,
+                    };
+                    for (parameter, value) in [
+                        (glow::TEXTURE_MIN_FILTER, filter),
+                        (glow::TEXTURE_MAG_FILTER, filter),
+                        (glow::TEXTURE_WRAP_S, glow::CLAMP_TO_EDGE),
+                        (glow::TEXTURE_WRAP_T, glow::CLAMP_TO_EDGE),
+                    ] {
+                        gl.tex_parameter_i32(glow::TEXTURE_2D, parameter, value as i32);
+                    }
+                    Pane {
+                        format,
+                        texture,
+                        image_size: None,
+                    }
+                })
+                .collect();
             // RGB rows aren't always a multiple of GL's default 4-byte alignment.
             gl.pixel_store_i32(glow::UNPACK_ALIGNMENT, 1);
             gl.clear_color(0.0, 0.0, 0.0, 1.0);
 
-            (program, vertex_array, texture)
+            (program, gray_location, scale_location, vertex_array, panes)
         };
 
         Self {
             gl,
             program,
+            gray_location,
+            scale_location,
             vertex_array,
-            texture,
-            image_size: None,
+            panes,
+            columns: layout.columns.max(1),
             surface,
             context,
             window,
         }
     }
 
-    fn upload(&mut self, frame: &Frame) {
-        let (width, height, data, sequence) = (
-            frame.width(),
-            frame.height(),
-            frame.data(),
-            frame.sequence(),
-        );
-        let expected = width * height * RGB_BYTES_PER_PIXEL;
-        if data.len() != expected {
-            warn!(
-                "seq {sequence}: expected {expected} bytes, got {}",
-                data.len()
-            );
-            return;
-        }
-        let (Ok(width), Ok(height)) = (i32::try_from(width), i32::try_from(height)) else {
-            warn!("seq {}: frame too large: {}x{}", sequence, width, height);
+    /// `data` must hold exactly `width * height` pixels in the pane's format;
+    /// the `Panes` methods check that.
+    fn upload(&mut self, pane: usize, width: usize, height: usize, data: &[u8]) {
+        let Some(pane) = self.panes.get_mut(pane) else {
+            warn!("no pane {pane}");
             return;
         };
+        let (Ok(width), Ok(height)) = (i32::try_from(width), i32::try_from(height)) else {
+            warn!("image too large: {}x{}", width, height);
+            return;
+        };
+        let (internal_format, format, data_type) = match pane.format {
+            PaneFormat::Rgb => (glow::RGB8, glow::RGB, glow::UNSIGNED_BYTE),
+            PaneFormat::Gray { .. } => (glow::R32F, glow::RED, glow::FLOAT),
+        };
 
-        // SAFETY: the context is current, the texture is bound (in `new`), and
-        // `data` was checked above to hold exactly width * height RGB pixels.
+        // SAFETY: the context is current, and the caller checked that `data`
+        // holds exactly width * height pixels in this format.
         unsafe {
-            if self.image_size != Some((width, height)) {
+            self.gl.bind_texture(glow::TEXTURE_2D, Some(pane.texture));
+            if pane.image_size != Some((width, height)) {
                 self.gl.tex_image_2d(
                     glow::TEXTURE_2D,
                     0,
-                    glow::RGB8 as i32,
+                    internal_format as i32,
                     width,
                     height,
                     0,
-                    glow::RGB,
-                    glow::UNSIGNED_BYTE,
+                    format,
+                    data_type,
                     glow::PixelUnpackData::Slice(None),
                 );
-                self.image_size = Some((width, height));
+                pane.image_size = Some((width, height));
             }
             self.gl.tex_sub_image_2d(
                 glow::TEXTURE_2D,
@@ -204,8 +307,8 @@ impl Renderer {
                 0,
                 width,
                 height,
-                glow::RGB,
-                glow::UNSIGNED_BYTE,
+                format,
+                data_type,
                 glow::PixelUnpackData::Slice(Some(data)),
             );
         }
@@ -219,16 +322,33 @@ impl Renderer {
 
     fn draw(&self) {
         let window_size = self.window.inner_size();
+        let (window_w, window_h) = (window_size.width as i32, window_size.height as i32);
+        let rows = self.panes.len().div_ceil(self.columns).max(1);
+        let cell_w = window_w / self.columns as i32;
+        let cell_h = window_h / rows as i32;
         // SAFETY: the context is current on this thread (made so in `new`),
-        // and the program, VAO, and texture stay bound.
+        // and the program and VAO stay bound.
         unsafe {
             self.gl.clear(glow::COLOR_BUFFER_BIT);
-            if let Some(image_size) = self.image_size {
-                let (x, y, width, height) = letterbox(
-                    (window_size.width as i32, window_size.height as i32),
-                    image_size,
-                );
-                self.gl.viewport(x, y, width, height);
+            for (i, pane) in self.panes.iter().enumerate() {
+                let Some(image_size) = pane.image_size else {
+                    continue;
+                };
+                let (column, row) = ((i % self.columns) as i32, (i / self.columns) as i32);
+                // GL's y goes up from the bottom, rows go down from the top
+                let cell_x = column * cell_w;
+                let cell_y = window_h - (row + 1) * cell_h;
+                let (x, y, width, height) = letterbox((cell_w, cell_h), image_size);
+                self.gl.viewport(cell_x + x, cell_y + y, width, height);
+
+                let (gray, scale) = match pane.format {
+                    PaneFormat::Rgb => (false, 1.0),
+                    PaneFormat::Gray { scale } => (true, scale),
+                };
+                self.gl
+                    .uniform_1_i32(self.gray_location.as_ref(), i32::from(gray));
+                self.gl.uniform_1_f32(self.scale_location.as_ref(), scale);
+                self.gl.bind_texture(glow::TEXTURE_2D, Some(pane.texture));
                 self.gl.draw_arrays(glow::TRIANGLES, 0, 3);
             }
         }
@@ -245,7 +365,9 @@ impl Drop for Renderer {
         // SAFETY: the context is still current, and these objects aren't used
         // again.
         unsafe {
-            self.gl.delete_texture(self.texture);
+            for pane in &self.panes {
+                self.gl.delete_texture(pane.texture);
+            }
             self.gl.delete_vertex_array(self.vertex_array);
             self.gl.delete_program(self.program);
         }
@@ -307,11 +429,11 @@ unsafe fn create_program(gl: &glow::Context) -> glow::Program {
 
 impl<F> ApplicationHandler for App<F>
 where
-    F: FnMut() -> Result<Frame, RecvError>,
+    F: FnMut(&mut Panes) -> ControlFlow<()>,
 {
     fn resumed(&mut self, event_loop: &ActiveEventLoop) {
         if self.renderer.is_none() {
-            self.renderer = Some(Renderer::new(event_loop));
+            self.renderer = Some(Renderer::new(event_loop, &self.layout));
         }
     }
 
@@ -335,28 +457,15 @@ where
             }
             WindowEvent::Resized(size) => renderer.resize(size.width, size.height),
             WindowEvent::RedrawRequested => {
-                // Take a new frame if one is waiting, without blocking.
-                // Otherwise the last uploaded image is drawn again.
+                // Upload whatever new images are waiting, without blocking.
+                // Panes without a new image draw their last one again.
 
                 if self.deadline.is_some_and(|d| Instant::now() > d) {
                     info!("reached deadline, stopping");
                     event_loop.exit();
                 }
-                match (self.next_frame)() {
-                    Ok(frame) => {
-                        debug!(
-                            "seq {}: {}x{}",
-                            frame.sequence(),
-                            frame.width(),
-                            frame.height()
-                        );
-                        renderer.upload(&frame);
-                    }
-                    Err(RecvError::Disconnected) => {
-                        warn!("stream disconnected, stopping");
-                        event_loop.exit();
-                    }
-                    Err(_) => {}
+                if (self.update)(&mut Panes { renderer }).is_break() {
+                    event_loop.exit();
                 }
                 renderer.draw();
                 // Ask for the next redraw right away; vsync in `draw` paces it.
@@ -367,19 +476,59 @@ where
     }
 }
 
-/// Opens the window and blocks until it's closed. Must run on the main thread.
+/// Opens a window with `layout`'s panes and blocks until it's closed. Must
+/// run on the main thread.
 ///
-/// `next_frame` is called on each redraw and must not block.
-pub(crate) fn run(
-    next_frame: impl FnMut() -> Result<Frame, RecvError>,
+/// `update` is called on each redraw to upload new images, and must not
+/// block. Returning `Break` closes the window.
+pub(crate) fn run_grid(
+    layout: Layout,
+    update: impl FnMut(&mut Panes) -> ControlFlow<()>,
     deadline: Option<Instant>,
 ) -> Result<(), Box<dyn Error>> {
     let event_loop = EventLoop::new()?;
     let mut app = App {
+        layout,
         renderer: None,
-        next_frame,
+        update,
         deadline,
     };
     event_loop.run_app(&mut app)?;
     Ok(())
+}
+
+/// Opens the color window and blocks until it's closed. Must run on the main
+/// thread.
+///
+/// `next_frame` is called on each redraw and must not block.
+pub(crate) fn run(
+    mut next_frame: impl FnMut() -> Result<Frame, RecvError>,
+    deadline: Option<Instant>,
+) -> Result<(), Box<dyn Error>> {
+    let layout = Layout {
+        title: "Kinect RGB - ESC to exit",
+        size: (960.0, 540.0),
+        columns: 1,
+        panes: vec![PaneFormat::Rgb],
+    };
+    let update = move |panes: &mut Panes| {
+        match next_frame() {
+            Ok(frame) => {
+                debug!(
+                    "seq {}: {}x{}",
+                    frame.sequence(),
+                    frame.width(),
+                    frame.height()
+                );
+                panes.upload_rgb(0, &frame);
+            }
+            Err(RecvError::Disconnected) => {
+                warn!("stream disconnected, stopping");
+                return ControlFlow::Break(());
+            }
+            Err(_) => {}
+        }
+        ControlFlow::Continue(())
+    };
+    run_grid(layout, update, deadline)
 }
