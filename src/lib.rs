@@ -19,6 +19,7 @@
 #![warn(missing_docs)]
 
 mod camera_params;
+mod depth;
 mod drop_counters;
 mod error;
 mod frame;
