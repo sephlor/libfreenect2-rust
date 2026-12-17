@@ -1,12 +1,14 @@
 use std::fs::{self, File};
 use std::io::{self, BufWriter, Write};
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use std::sync::mpsc::{self, SyncSender};
 use std::thread::{self, JoinHandle};
 use std::time::Instant;
 
 use log::{error, info, warn};
 
+use crate::depth::DepthPacket;
 use crate::pipeline::{Next, PacketSource, Policy};
 use crate::rgb::JpegPacket;
 
@@ -30,6 +32,62 @@ pub(crate) struct CalibrationResponses {
     pub(crate) color_params: Option<Vec<u8>>,
 }
 
+/// A packet a [`Recorder`] can save.
+pub(crate) trait Recordable {
+    /// The stream's name in the index.
+    const STREAM: &'static str;
+
+    /// The packet's file name in the recording.
+    fn file_name(&self) -> String;
+    fn sequence(&self) -> u32;
+    fn timestamp(&self) -> u32;
+    fn completed_at(&self) -> Instant;
+    /// What's saved: the packet as it came from the device.
+    fn bytes(&self) -> &[u8];
+}
+
+impl Recordable for JpegPacket {
+    const STREAM: &'static str = "color";
+
+    fn file_name(&self) -> String {
+        format!("packet_{}.jpeg", self.sequence())
+    }
+    fn sequence(&self) -> u32 {
+        self.sequence()
+    }
+    fn timestamp(&self) -> u32 {
+        self.timestamp()
+    }
+    fn completed_at(&self) -> Instant {
+        self.completed_at()
+    }
+    fn bytes(&self) -> &[u8] {
+        self.jpeg_data()
+    }
+}
+
+/// All 10 subpackets, still encoded: about 3 MB, so recording depth writes
+/// about 90 MB/s.
+impl Recordable for DepthPacket {
+    const STREAM: &'static str = "depth";
+
+    fn file_name(&self) -> String {
+        format!("depth_{}.bin", self.sequence())
+    }
+    fn sequence(&self) -> u32 {
+        self.sequence()
+    }
+    fn timestamp(&self) -> u32 {
+        self.timestamp()
+    }
+    fn completed_at(&self) -> Instant {
+        self.completed_at()
+    }
+    fn bytes(&self) -> &[u8] {
+        self.data()
+    }
+}
+
 /// One packet to save.
 struct Record {
     stream: &'static str,
@@ -42,12 +100,14 @@ struct Record {
 
 /// Writes packets to disk in the format
 /// [`Kinect::replay`](crate::Kinect::replay) reads: color packets as
-/// `packet_<sequence>.jpeg`, plus [`INDEX`], which lists each packet with its
-/// device timestamp and when it arrived, in microseconds since the recording
-/// started. The calibration responses are saved when it starts.
+/// `packet_<sequence>.jpeg` and depth packets as `depth_<sequence>.bin` (all
+/// 10 subpackets, still encoded), plus [`INDEX`], which lists each packet
+/// with its device timestamp and when it arrived, in microseconds since the
+/// recording started. The calibration responses are saved when it starts.
 ///
-/// Writes happen on a separate thread so the source never waits on disk.
-/// Dropping it writes whatever is queued and joins the thread.
+/// Writes happen on a separate thread so the sources never wait on disk.
+/// The color and depth sources share it through an `Arc`, and dropping the
+/// last one writes whatever is queued and joins the thread.
 pub(crate) struct Recorder {
     tx: Option<SyncSender<Record>>,
     handle: Option<JoinHandle<()>>,
@@ -55,8 +115,9 @@ pub(crate) struct Recorder {
 }
 
 impl Recorder {
-    /// Packets that can wait for the disk before new ones are dropped.
-    const QUEUE: usize = 8;
+    /// Packets that can wait for the disk before new ones are dropped: about
+    /// a quarter second of both streams.
+    const QUEUE: usize = 16;
 
     /// Creates `dir`, saves the calibration responses and starts the writer
     /// thread. Fails if `dir` already has files, so recordings never mix.
@@ -103,15 +164,14 @@ impl Recorder {
 
     /// Copies the packet and queues it for writing. Never blocks: if the
     /// disk is behind, the packet isn't saved and a warning is logged.
-    pub(crate) fn save(&self, packet: &JpegPacket) {
-        let sequence = packet.sequence();
+    pub(crate) fn save<P: Recordable>(&self, packet: &P) {
         self.queue(Record {
-            stream: "color",
-            file: format!("packet_{sequence}.jpeg"),
-            sequence,
+            stream: P::STREAM,
+            file: packet.file_name(),
+            sequence: packet.sequence(),
             timestamp: packet.timestamp(),
             micros: self.micros(packet.completed_at()),
-            bytes: packet.jpeg_data().to_vec(),
+            bytes: packet.bytes().to_vec(),
         });
     }
 
@@ -162,22 +222,30 @@ impl Drop for Recorder {
 }
 
 /// Passes packets through from another source, saving each one with a
-/// [`Recorder`].
+/// [`Recorder`] it may share with the other stream's source.
 pub(crate) struct RecordingSource<S> {
     inner: S,
-    recorder: Recorder,
+    recorder: Arc<Recorder>,
 }
 
-impl<S: PacketSource<Packet = JpegPacket>> RecordingSource<S> {
-    pub(crate) fn new(inner: S, recorder: Recorder) -> Self {
+impl<S> RecordingSource<S>
+where
+    S: PacketSource,
+    S::Packet: Recordable,
+{
+    pub(crate) fn new(inner: S, recorder: Arc<Recorder>) -> Self {
         Self { inner, recorder }
     }
 }
 
-impl<S: PacketSource<Packet = JpegPacket>> PacketSource for RecordingSource<S> {
-    type Packet = JpegPacket;
+impl<S> PacketSource for RecordingSource<S>
+where
+    S: PacketSource,
+    S::Packet: Recordable,
+{
+    type Packet = S::Packet;
 
-    fn next_packet(&mut self) -> Next<JpegPacket> {
+    fn next_packet(&mut self) -> Next<S::Packet> {
         let next = self.inner.next_packet();
         if let Next::Packet(packet) = &next {
             self.recorder.save(packet);

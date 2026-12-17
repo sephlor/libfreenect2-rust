@@ -1,4 +1,5 @@
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use std::thread::sleep;
 use std::time::Duration;
 
@@ -6,7 +7,7 @@ use log::{debug, error, info, warn};
 use nusb::DeviceInfo;
 
 use crate::camera_params::{ColorCameraParams, IrCameraParams};
-use crate::depth::{DepthPipeline, DepthTables, P0Tables};
+use crate::depth::{DepthPacket, DepthPipeline, DepthTables, P0Tables};
 use crate::error::{self, Error};
 use crate::host_memory::HostPool;
 use crate::pipeline::PacketSource;
@@ -242,10 +243,11 @@ impl Kinect {
         })
     }
 
-    /// Dev tool: saves the raw color packets of the next
-    /// [`start_streams`](Self::start_streams), with when each arrived and the
-    /// camera calibration, to `dir` for [`replay`](Self::replay). Applies to
-    /// that one start only. The start fails if `dir` already has files.
+    /// Dev tool: saves the raw packets of the streams the next
+    /// [`start`](Self::start) or [`start_streams`](Self::start_streams)
+    /// starts, with when each arrived and the camera calibration, to `dir`
+    /// for [`replay`](Self::replay). Applies to that one start only. The
+    /// start fails if `dir` already has files.
     #[doc(hidden)]
     pub fn record_to(&mut self, dir: impl Into<PathBuf>) {
         self.record_dir = Some(dir.into());
@@ -287,7 +289,10 @@ impl Kinect {
             None
         };
         let recorder = match self.record_dir.take() {
-            Some(dir) => Some(Recorder::start(dir, self.calibration_responses())?),
+            Some(dir) => Some(Arc::new(Recorder::start(
+                dir,
+                self.calibration_responses(),
+            )?)),
             None => None,
         };
 
@@ -450,19 +455,19 @@ impl Device {
         &mut self,
         pool: Option<HostPool>,
         depth_tables: Option<DepthTables>,
-        recorder: Option<Recorder>,
+        recorder: Option<Arc<Recorder>>,
     ) -> error::Result<Pipelines> {
         self.start_streaming()?;
         let color = pool
             .map(|pool| {
                 let source = UsbSource::new(self.usb.control_and_rgb_interface(), pool)?;
-                start_color(source, recorder)
+                start_color(source, recorder.clone())
             })
             .transpose()?;
         // after start_streaming, which switches the IR interface to the alt
         // setting with the iso endpoint
         let depth = depth_tables
-            .map(|tables| DepthPipeline::start(IsoSource::new(self.usb.ir_interface())?, tables))
+            .map(|tables| start_depth(IsoSource::new(self.usb.ir_interface())?, tables, recorder))
             .transpose()?;
         Ok(Pipelines { color, depth })
     }
@@ -583,11 +588,23 @@ struct Pipelines {
 /// `recorder` if there is one.
 fn start_color(
     source: impl PacketSource<Packet = JpegPacket>,
-    recorder: Option<Recorder>,
+    recorder: Option<Arc<Recorder>>,
 ) -> error::Result<(ColorPipeline, FrameReceiver)> {
     match recorder {
         Some(recorder) => ColorPipeline::start(RecordingSource::new(source, recorder)),
         None => ColorPipeline::start(source),
+    }
+}
+
+/// Like [`start_color`], for the depth pipeline.
+fn start_depth(
+    source: impl PacketSource<Packet = DepthPacket>,
+    tables: DepthTables,
+    recorder: Option<Arc<Recorder>>,
+) -> error::Result<(DepthPipeline, DepthFrameReceiver)> {
+    match recorder {
+        Some(recorder) => DepthPipeline::start(RecordingSource::new(source, recorder), tables),
+        None => DepthPipeline::start(source, tables),
     }
 }
 
@@ -597,7 +614,7 @@ fn start_replay(
     dir: &Path,
     mode: ReplayMode,
     pool: Option<HostPool>,
-    recorder: Option<Recorder>,
+    recorder: Option<Arc<Recorder>>,
 ) -> error::Result<Pipelines> {
     let color = pool
         .map(|pool| start_color(ReplaySource::new(dir, mode, pool)?, recorder))
