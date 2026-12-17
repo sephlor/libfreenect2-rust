@@ -90,9 +90,9 @@ pub enum Error {
     NoStreams,
 
     /// Starting the depth stream needs the IR camera params and P0 tables,
-    /// and they couldn't be read when the device was opened, or this is a
-    /// replay.
-    #[error("no depth calibration: not read at open (see the log), or this is a replay")]
+    /// and they couldn't be read when the device was opened, or a replayed
+    /// recording doesn't have them.
+    #[error("no depth calibration: not read at open (see the log) or not in the recording")]
     MissingDepthCalibration,
 
     /// A frame passed to [`Registration::apply`](crate::Registration::apply)

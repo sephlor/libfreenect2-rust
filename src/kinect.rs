@@ -1,5 +1,5 @@
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 use std::thread::sleep;
 use std::time::Duration;
 
@@ -13,7 +13,7 @@ use crate::host_memory::HostPool;
 use crate::pipeline::PacketSource;
 use crate::protocol::{Command, CommandTransaction, response};
 use crate::registration::Registration;
-use crate::replay::ReplaySource;
+use crate::replay::{self, Recording, ReplaySource};
 use crate::rgb::{ColorPipeline, JpegPacket};
 use crate::usb::bulk_stream::UsbSource;
 use crate::usb::iso_stream::IsoSource;
@@ -66,6 +66,7 @@ pub struct Kinect {
     last_stats: StreamStats,
     last_depth_stats: StreamStats,
     record_dir: Option<PathBuf>,
+    calibration: Calibration,
 }
 
 /// Where a [`Kinect`]'s packets come from.
@@ -82,17 +83,65 @@ struct Device {
     tx: CommandTransaction,
     serial: String,
     firmware: Option<String>,
-    color_camera_params: Option<ColorCameraParams>,
+}
+
+/// The cameras' calibration: read from the device at open, or from the
+/// files saved with a recording.
+#[derive(Debug)]
+struct Calibration {
     ir_camera_params: Option<IrCameraParams>,
+    color_camera_params: Option<ColorCameraParams>,
     p0_tables: Option<P0Tables>,
-    /// Saved with each recording, for [`Kinect::replay`].
-    calibration: CalibrationResponses,
+    /// The raw responses, saved with each recording for [`Kinect::replay`].
+    /// Only those that parsed, so a recording never gets one that doesn't.
+    responses: CalibrationResponses,
+}
+
+impl Calibration {
+    /// Parses the raw responses, dropping any that don't parse.
+    fn parse(responses: CalibrationResponses) -> Self {
+        let CalibrationResponses {
+            ir_params,
+            p0_tables,
+            color_params,
+        } = responses;
+        let ir_camera_params = ir_params
+            .as_deref()
+            .and_then(response::parse_ir_camera_params);
+        let parsed_p0_tables = p0_tables.as_deref().and_then(P0Tables::from_response);
+        let color_camera_params = color_params
+            .as_deref()
+            .and_then(response::parse_color_camera_params);
+        Self {
+            responses: CalibrationResponses {
+                ir_params: ir_params.filter(|_| ir_camera_params.is_some()),
+                p0_tables: p0_tables.filter(|_| parsed_p0_tables.is_some()),
+                color_params: color_params.filter(|_| color_camera_params.is_some()),
+            },
+            ir_camera_params,
+            color_camera_params,
+            p0_tables: parsed_p0_tables,
+        }
+    }
+
+    /// Names of what's missing, for the log.
+    fn missing(&self) -> Vec<&'static str> {
+        [
+            ("IR camera params", self.ir_camera_params.is_none()),
+            ("P0 tables", self.p0_tables.is_none()),
+            ("color camera params", self.color_camera_params.is_none()),
+        ]
+        .into_iter()
+        .filter_map(|(name, missing)| missing.then_some(name))
+        .collect()
+    }
 }
 
 impl Kinect {
-    fn new(backend: Backend) -> Self {
+    fn new(backend: Backend, calibration: Calibration) -> Self {
         Self {
             backend,
+            calibration,
             state: State::Open,
             color_pipeline: None,
             depth_pipeline: None,
@@ -121,21 +170,33 @@ impl Kinect {
         self.device()?.firmware.as_deref()
     }
 
-    /// Color camera parameters, or `None` if they couldn't be read or this
-    /// is a replay.
+    /// Color camera parameters, or `None` if they couldn't be read or the
+    /// recording doesn't have them.
     pub fn color_camera_params(&self) -> Option<&ColorCameraParams> {
-        self.device()?.color_camera_params.as_ref()
+        self.calibration.color_camera_params.as_ref()
     }
 
     /// IR (depth) camera parameters, or `None` if they couldn't be read or
-    /// this is a replay.
+    /// the recording doesn't have them.
     pub fn ir_camera_params(&self) -> Option<&IrCameraParams> {
-        self.device()?.ir_camera_params.as_ref()
+        self.calibration.ir_camera_params.as_ref()
+    }
+
+    /// Whether [`start_streams`](Self::start_streams) can start depth: the
+    /// IR camera params and P0 tables were read at open or are in the
+    /// recording, and a recording also has depth packets.
+    pub fn has_depth(&self) -> bool {
+        let calibrated =
+            self.calibration.ir_camera_params.is_some() && self.calibration.p0_tables.is_some();
+        match &self.backend {
+            Backend::Device(_) => calibrated,
+            Backend::Replay { dir, .. } => calibrated && replay::has_depth_packets(dir),
+        }
     }
 
     /// A [`Registration`] between this Kinect's depth and color cameras, or
-    /// `None` if either camera's parameters couldn't be read or this is a
-    /// replay.
+    /// `None` if either camera's parameters couldn't be read or the
+    /// recording doesn't have them.
     pub fn registration(&self) -> Option<Registration> {
         Some(Registration::new(
             self.ir_camera_params()?,
@@ -197,50 +258,41 @@ impl Kinect {
                 from serial number {serial} in device protocol"
             );
         }
-        let ir_params_bytes = ir_params_bytes?;
-        let ir_camera_params = response::parse_ir_camera_params(&ir_params_bytes);
-        if ir_camera_params.is_none() {
-            warn!("failed to read IR camera params");
+        let calibration = Calibration::parse(CalibrationResponses {
+            ir_params: Some(ir_params_bytes?),
+            p0_tables: Some(p0_bytes?),
+            color_params: Some(params_bytes?),
+        });
+        for missing in calibration.missing() {
+            warn!("failed to read {missing}");
         }
-        let p0_bytes = p0_bytes?;
-        let p0_tables = P0Tables::from_response(&p0_bytes);
-        if p0_tables.is_none() {
-            warn!("failed to read P0 tables");
-        }
-        let params_bytes = params_bytes?;
-        let color_camera_params = response::parse_color_camera_params(&params_bytes);
-        if color_camera_params.is_none() {
-            warn!("failed to read color camera params");
-        }
-        // only kept when they parsed, so a replay never gets one that doesn't
-        let calibration = CalibrationResponses {
-            ir_params: ir_camera_params.is_some().then_some(ir_params_bytes),
-            p0_tables: p0_tables.is_some().then_some(p0_bytes),
-            color_params: color_camera_params.is_some().then_some(params_bytes),
-        };
 
         let device = Device {
             usb,
             tx,
             serial,
             firmware,
-            color_camera_params,
-            ir_camera_params,
-            p0_tables,
-            calibration,
         };
-        Ok(Self::new(Backend::Device(Box::new(device))))
+        Ok(Self::new(Backend::Device(Box::new(device)), calibration))
     }
 
     /// Plays back packets recorded with `record_to` from `dir`, through the
-    /// same pipeline as a device. Nothing is read until
-    /// [`start_streams`](Self::start_streams), and the receivers it returns
-    /// end after the last recorded frame. Only color can be replayed.
+    /// same pipeline as a device, and the calibration saved with them.
+    ///
+    /// Reads the calibration now, and the packets from
+    /// [`start_streams`](Self::start_streams) on: color from
+    /// `packet_<sequence>.jpeg`, depth from `depth_<sequence>.bin`, and when
+    /// each arrived from `index.csv`. The receivers end after the last
+    /// recorded frame. Recordings made before depth was recorded only have
+    /// color, with no index or calibration, and play at 30 fps.
     pub fn replay(dir: impl Into<PathBuf>, mode: ReplayMode) -> Self {
-        Self::new(Backend::Replay {
-            dir: dir.into(),
-            mode,
-        })
+        let dir = dir.into();
+        let calibration = Calibration::parse(replay::read_calibration(&dir));
+        let missing = calibration.missing();
+        if !missing.is_empty() {
+            info!("recording has no {}", missing.join(", "));
+        }
+        Self::new(Backend::Replay { dir, mode }, calibration)
     }
 
     /// Dev tool: saves the raw packets of the streams the next
@@ -265,7 +317,8 @@ impl Kinect {
     ///
     /// Color decodes on the GPU with the `cuda` feature, otherwise on the
     /// CPU. Depth is processed on the CPU, and needs the IR camera params and
-    /// P0 tables read at open. On error nothing is left running.
+    /// P0 tables, read at open or from the recording (see
+    /// [`has_depth`](Self::has_depth)). On error nothing is left running.
     pub fn start_streams(&mut self, color: bool, depth: bool) -> error::Result<Streams> {
         match self.state {
             State::Closed => return Err(Error::DeviceClosed),
@@ -289,17 +342,14 @@ impl Kinect {
             None
         };
         let recorder = match self.record_dir.take() {
-            Some(dir) => Some(Arc::new(Recorder::start(
-                dir,
-                self.calibration_responses(),
-            )?)),
+            Some(dir) => Some(Arc::new(Recorder::start(dir, &self.calibration.responses)?)),
             None => None,
         };
 
         // from here on a failure needs stop, for the device's stop commands
         self.state = State::Streaming;
         let started = match &mut self.backend {
-            Backend::Replay { dir, mode } => start_replay(dir, *mode, pool, recorder),
+            Backend::Replay { dir, mode } => start_replay(dir, *mode, pool, depth_tables, recorder),
             Backend::Device(device) => device.start_pipelines(pool, depth_tables, recorder),
         };
         match started {
@@ -323,23 +373,13 @@ impl Kinect {
         }
     }
 
-    /// The raw calibration responses read at open, saved with a recording.
-    /// A replay has none.
-    fn calibration_responses(&self) -> &CalibrationResponses {
-        static NONE: CalibrationResponses = CalibrationResponses {
-            ir_params: None,
-            p0_tables: None,
-            color_params: None,
-        };
-        self.device().map_or(&NONE, |device| &device.calibration)
-    }
-
     /// The tables the depth processor needs, built from the calibration
-    /// read at open.
+    /// read at open or from the recording.
     fn depth_tables(&self) -> error::Result<DepthTables> {
-        let device = self.device().ok_or(Error::MissingDepthCalibration)?;
-        let (Some(ir_params), Some(p0_tables)) = (&device.ir_camera_params, &device.p0_tables)
-        else {
+        let (Some(ir_params), Some(p0_tables)) = (
+            &self.calibration.ir_camera_params,
+            &self.calibration.p0_tables,
+        ) else {
             return Err(Error::MissingDepthCalibration);
         };
         Ok(DepthTables::new(ir_params, p0_tables))
@@ -608,18 +648,32 @@ fn start_depth(
     }
 }
 
-/// Starts the color pipeline of a replay if `pool` is given. A replay has no
-/// depth calibration, so no depth stream.
+/// Starts a replay's pipelines: color if `pool` is given, depth if
+/// `depth_tables` is.
 fn start_replay(
     dir: &Path,
     mode: ReplayMode,
     pool: Option<HostPool>,
+    depth_tables: Option<DepthTables>,
     recorder: Option<Arc<Recorder>>,
 ) -> error::Result<Pipelines> {
+    let recording = Recording::scan(dir)?;
+    replay::log_start(&recording, pool.is_some(), depth_tables.is_some(), mode);
+    // both streams are paced from when the first packet of either is sent
+    let start = Arc::new(OnceLock::new());
     let color = pool
-        .map(|pool| start_color(ReplaySource::new(dir, mode, pool)?, recorder))
+        .map(|pool| {
+            let source = ReplaySource::color(recording.color, mode, start.clone(), pool);
+            start_color(source, recorder.clone())
+        })
         .transpose()?;
-    Ok(Pipelines { color, depth: None })
+    let depth = depth_tables
+        .map(|tables| {
+            let source = ReplaySource::depth(recording.depth, mode, start);
+            start_depth(source, tables, recorder)
+        })
+        .transpose()?;
+    Ok(Pipelines { color, depth })
 }
 
 /// The receivers for the streams started by [`Kinect::start_streams`],

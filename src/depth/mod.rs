@@ -6,6 +6,8 @@ mod processor;
 mod tables;
 
 pub use frame::{DepthFrame, DepthFrameReceiver};
+#[cfg(test)]
+pub(crate) use parser::PACKET_SIZE;
 pub(crate) use parser::{DepthPacket, DepthStreamParser};
 pub(crate) use pipeline::DepthPipeline;
 pub(crate) use processor::CpuDepthProcessor;

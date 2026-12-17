@@ -86,12 +86,19 @@ impl JpegPacket {
         self.completed_at
     }
 
-    pub(crate) fn from_jpeg(pool: &HostPool, sequence: u32, data: &[u8]) -> error::Result<Self> {
+    pub(crate) fn from_jpeg(
+        pool: &HostPool,
+        sequence: u32,
+        timestamp: u32,
+        data: &[u8],
+    ) -> error::Result<Self> {
         let mut jpeg_data = pool.alloc(data.len())?;
 
         let _ = jpeg_data.extend_from_slice(data);
 
-        Ok(JpegPacket::new(sequence, jpeg_data))
+        let mut packet = JpegPacket::new(sequence, jpeg_data);
+        packet.timestamp = timestamp;
+        Ok(packet)
     }
 
     fn new(sequence: u32, jpeg_data: HostBuffer) -> Self {

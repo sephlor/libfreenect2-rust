@@ -110,7 +110,7 @@ impl Drop for DepthPipeline {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::depth::P0Tables;
+    use crate::depth::{P0Tables, PACKET_SIZE};
     use crate::pipeline::{Next, Policy};
     use crate::{Error, IrCameraParams, RecvError};
 
@@ -145,7 +145,8 @@ mod tests {
                 return Next::Done(self.fail.then_some(Error::NoDevice));
             }
             self.sent += 1;
-            Next::Packet(DepthPacket::zeroed(self.sent))
+            let packet = DepthPacket::from_recording(self.sent, 0, vec![0; PACKET_SIZE]);
+            Next::Packet(packet.expect("whole packet"))
         }
 
         fn policy(&self) -> Policy {

@@ -70,15 +70,15 @@ impl DepthPacket {
         self.completed_at
     }
 
-    /// A packet of all-zero measurements, completed now.
-    #[cfg(test)]
-    pub(crate) fn zeroed(sequence: u32) -> Self {
-        Self {
+    /// A packet read back from a recording, completed now. `None` if `data`
+    /// isn't [`PACKET_SIZE`] bytes.
+    pub(crate) fn from_recording(sequence: u32, timestamp: u32, data: Vec<u8>) -> Option<Self> {
+        (data.len() == PACKET_SIZE).then(|| Self {
             sequence,
-            timestamp: 0,
-            data: vec![0; PACKET_SIZE],
+            timestamp,
+            data,
             completed_at: Instant::now(),
-        }
+        })
     }
 }
 
