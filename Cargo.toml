@@ -11,7 +11,7 @@ cuda = ["dep:cuda-async", "dep:cuda-core"]
 
 [dependencies]
 log = "0.4.35"
-nusb = "0.2"
+nusb = { git = "https://github.com/sephlor/nusb", branch = "paroga-iso" } # kevinmehall/nusb#263 (isochronous transfers)
 thiserror = "2.0.21"
 zune-jpeg = "0.5.15"
 
