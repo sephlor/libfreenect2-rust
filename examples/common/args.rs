@@ -8,7 +8,7 @@ use std::path::PathBuf;
 use libfreenect2_rust::{FrameReceiver, Kinect, ReplayMode};
 use log::{info, warn};
 
-/// Where `view_rgb --record` saves recordings and `--replay` looks for them.
+/// Where `view --record` saves recordings and `--replay` looks for them.
 pub const RECORDINGS: &str = "output/recordings";
 
 /// Add to an example's own arguments with `#[command(flatten)]`.
@@ -30,6 +30,11 @@ pub struct ExampleArgs {
 }
 
 impl ExampleArgs {
+    /// Whether `--replay` was given.
+    pub fn is_replay(&self) -> bool {
+        self.replay.is_some()
+    }
+
     /// Opens the Kinect, or a replay if `--replay` was given. Also returns
     /// what was opened, for the run summary.
     pub fn open(&self) -> Result<(Kinect, String), Box<dyn Error>> {
@@ -77,7 +82,7 @@ fn latest_recording() -> Result<PathBuf, Box<dyn Error>> {
         .ok_or_else(|| {
             format!(
                 "no recordings in {RECORDINGS}, record one with \
-                `cargo run --example view_rgb -- --record 30`"
+                `cargo run --example view -- --record 30`"
             )
             .into()
         })

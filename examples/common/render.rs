@@ -70,7 +70,6 @@ pub(crate) enum PaneFormat {
     /// Packed RGB, 3 bytes per pixel.
     Rgb,
     /// One `f32` per pixel, drawn as gray `value / scale`.
-    #[allow(dead_code)] // for the IR and depth panes, next commit
     Gray { scale: f32 },
 }
 
@@ -138,7 +137,6 @@ impl Panes<'_> {
     }
 
     /// Shows one float per pixel in a [`PaneFormat::Gray`] pane.
-    #[allow(dead_code)] // for the IR and depth panes, next commit
     pub(crate) fn upload_gray(&mut self, pane: usize, width: usize, height: usize, data: &[f32]) {
         if data.len() != width * height {
             warn!(

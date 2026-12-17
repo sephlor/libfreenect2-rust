@@ -65,6 +65,17 @@ impl RunMetrics {
         self.records.push(FrameRecord::new(frame, pose));
     }
 
+    /// Like [`record_frame`](Self::record_frame), for frames that aren't
+    /// color [`Frame`]s, such as depth frames.
+    pub fn record(&mut self, sequence: u32, timings: libfreenect2_rust::FrameTimings) {
+        self.records.push(FrameRecord {
+            sequence,
+            library_timings: timings,
+            pose: None,
+            recorded_at: Instant::now(),
+        });
+    }
+
     pub fn print_summary(&self, stats: StreamStats) {
         println!("metrics summary:");
 
