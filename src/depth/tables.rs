@@ -5,6 +5,7 @@
 //! CpuDepthPacketProcessor::loadP0TablesFromCommandResponse / fillTrigTable
 //! (cpu_depth_packet_processor.cpp).
 use std::f64::consts::PI;
+use std::fmt;
 
 use log::error;
 
@@ -47,6 +48,14 @@ impl P0Tables {
         Some(Self {
             tables: [table(0), table(1), table(2)],
         })
+    }
+}
+
+impl fmt::Debug for P0Tables {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("P0Tables")
+            .field("table_len", &self.tables[0].len())
+            .finish()
     }
 }
 

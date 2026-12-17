@@ -4,7 +4,6 @@
 pub(crate) mod bulk_stream;
 mod control;
 mod device;
-#[allow(dead_code)] // wired into Kinect in a later commit
 pub(crate) mod iso_stream;
 pub(crate) mod recorder;
 

@@ -84,6 +84,17 @@ pub enum Error {
     #[error("already streaming, if this is a mistake an earlier stop call may have failed")]
     AlreadyStreaming,
 
+    /// [`Kinect::start_streams`](crate::Kinect::start_streams) was asked to
+    /// start no streams.
+    #[error("no streams to start, enable color or depth")]
+    NoStreams,
+
+    /// Starting the depth stream needs the IR camera params and P0 tables,
+    /// and they couldn't be read when the device was opened, or this is a
+    /// replay.
+    #[error("no depth calibration: not read at open (see the log), or this is a replay")]
+    MissingDepthCalibration,
+
     /// The decode thread stopped before it was ready.
     #[error("decoder setup failed")]
     DecoderSetup,

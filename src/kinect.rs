@@ -1,4 +1,4 @@
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::thread::sleep;
 use std::time::Duration;
 
@@ -6,6 +6,7 @@ use log::{debug, error, info, warn};
 use nusb::DeviceInfo;
 
 use crate::camera_params::{ColorCameraParams, IrCameraParams};
+use crate::depth::{DepthPipeline, DepthTables, P0Tables};
 use crate::error::{self, Error};
 use crate::host_memory::HostPool;
 use crate::pipeline::PacketSource;
@@ -13,9 +14,10 @@ use crate::protocol::{Command, CommandTransaction, response};
 use crate::replay::ReplaySource;
 use crate::rgb::{ColorPipeline, JpegPacket};
 use crate::usb::bulk_stream::UsbSource;
+use crate::usb::iso_stream::IsoSource;
 use crate::usb::recorder::{Recorder, RecordingSource};
 use crate::usb::{self, DeviceHandle};
-use crate::{FrameReceiver, ReplayMode, StreamStats};
+use crate::{DepthFrameReceiver, FrameReceiver, ReplayMode, StreamStats};
 
 /// A connected Kinect that hasn't been opened, from [`list_kinects`].
 #[derive(Debug, Clone)]
@@ -47,17 +49,20 @@ pub fn list_kinects() -> error::Result<Vec<KinectInfo>> {
 
 /// An open Kinect v2, or a replay of one recorded earlier.
 ///
-/// While streaming, it owns two threads: `source`, which reads packets from
-/// USB or the recording, and `decode`. [`stop`](Self::stop) waits for both
-/// before sending the device its stop commands. Dropping it closes the
-/// device, stopping the stream first if needed.
+/// While streaming, it owns a pipeline for each stream started, each with
+/// two threads: one that reads packets from USB or the recording, and one
+/// that decodes (color) or processes (depth) them. [`stop`](Self::stop)
+/// waits for all of them before sending the device its stop commands.
+/// Dropping it closes the device, stopping the streams first if needed.
 #[derive(Debug)]
 pub struct Kinect {
     backend: Backend,
     state: State,
     color_pipeline: Option<ColorPipeline>,
+    depth_pipeline: Option<DepthPipeline>,
     pool: Option<HostPool>,
     last_stats: StreamStats,
+    last_depth_stats: StreamStats,
     record_dir: Option<PathBuf>,
 }
 
@@ -77,6 +82,7 @@ struct Device {
     firmware: Option<String>,
     color_camera_params: Option<ColorCameraParams>,
     ir_camera_params: Option<IrCameraParams>,
+    p0_tables: Option<P0Tables>,
 }
 
 impl Kinect {
@@ -85,8 +91,10 @@ impl Kinect {
             backend,
             state: State::Open,
             color_pipeline: None,
+            depth_pipeline: None,
             pool: None,
             last_stats: StreamStats::default(),
+            last_depth_stats: StreamStats::default(),
             record_dir: None,
         }
     }
@@ -161,8 +169,7 @@ impl Kinect {
         let firmware_bytes = tx.execute(&Command::read_firmware_versions());
         let serial_bytes = tx.execute(&Command::read_serial_number());
         let ir_params_bytes = tx.execute(&Command::read_depth_camera_params());
-        // TODO: ReadP0TablesCommand
-        // TODO: something about getDepthPacketProcessor()->loadP0TablesFromCommandResponse
+        let p0_bytes = tx.execute(&Command::read_p0_tables());
         let params_bytes = tx.execute(&Command::read_color_camera_params());
         usb.set_video_function_enabled(false)?;
 
@@ -180,6 +187,10 @@ impl Kinect {
         if ir_camera_params.is_none() {
             warn!("failed to read IR camera params");
         }
+        let p0_tables = P0Tables::from_response(&p0_bytes?);
+        if p0_tables.is_none() {
+            warn!("failed to read P0 tables");
+        }
         let color_camera_params = response::parse_color_camera_params(&params_bytes?);
         if color_camera_params.is_none() {
             warn!("failed to read color camera params");
@@ -192,6 +203,7 @@ impl Kinect {
             firmware,
             color_camera_params,
             ir_camera_params,
+            p0_tables,
         };
         Ok(Self::new(Backend::Device(Box::new(device))))
     }
@@ -215,81 +227,107 @@ impl Kinect {
         self.record_dir = Some(dir.into());
     }
 
-    /// Starts the color stream and returns the receiver for its frames.
-    ///
-    /// Decodes on the GPU with the `cuda` feature, otherwise on the CPU. On
-    /// error nothing is left running.
+    /// Starts the color stream and returns the receiver for its frames. Same
+    /// as [`start_streams(true, false)`](Self::start_streams).
     pub fn start(&mut self) -> error::Result<FrameReceiver> {
+        let streams = self.start_streams(true, false)?;
+        Ok(streams.color.expect("color was started"))
+    }
+
+    /// Starts the color and/or depth streams, like libfreenect2's
+    /// `startStreams`, and returns a receiver for each one started.
+    ///
+    /// Color decodes on the GPU with the `cuda` feature, otherwise on the
+    /// CPU. Depth is processed on the CPU, and needs the IR camera params and
+    /// P0 tables read at open. On error nothing is left running.
+    pub fn start_streams(&mut self, color: bool, depth: bool) -> error::Result<Streams> {
         match self.state {
             State::Closed => return Err(Error::DeviceClosed),
             State::Streaming => return Err(Error::AlreadyStreaming),
             State::Open => {}
         }
+        if !color && !depth {
+            return Err(Error::NoStreams);
+        }
+        info!("starting streams: color {color}, depth {depth}");
 
-        let pool = match &self.pool {
-            Some(pool) => pool.clone(),
-            None => self.pool.insert(HostPool::new()?).clone(),
+        // Everything that can fail before the device starts, so a failure
+        // here leaves nothing to tear down.
+        let depth_tables = depth.then(|| self.depth_tables()).transpose()?;
+        let pool = if color {
+            Some(match &self.pool {
+                Some(pool) => pool.clone(),
+                None => self.pool.insert(HostPool::new()?).clone(),
+            })
+        } else {
+            None
         };
-
-        // before the device starts, so a bad directory leaves nothing to tear down
         let recorder = self.record_dir.take().map(Recorder::start).transpose()?;
 
-        match &mut self.backend {
-            Backend::Replay { dir, mode } => {
-                let source = ReplaySource::new(dir, *mode, pool)?;
-                self.start_pipeline(source, recorder)
+        // from here on a failure needs stop, for the device's stop commands
+        self.state = State::Streaming;
+        let started = match &mut self.backend {
+            Backend::Replay { dir, mode } => start_replay(dir, *mode, pool, recorder),
+            Backend::Device(device) => device.start_pipelines(pool, depth_tables, recorder),
+        };
+        match started {
+            Ok(Pipelines { color, depth }) => {
+                let (color_pipeline, color_frames) = color.unzip();
+                let (depth_pipeline, depth_frames) = depth.unzip();
+                self.color_pipeline = color_pipeline;
+                self.depth_pipeline = depth_pipeline;
+                Ok(Streams {
+                    color: color_frames,
+                    depth: depth_frames,
+                })
             }
-            Backend::Device(device) => {
-                // from here on a failure needs the stop commands
-                self.state = State::Streaming;
-                let started = device
-                    .start_streaming()
-                    .and_then(|()| UsbSource::new(device.usb.control_and_rgb_interface(), pool))
-                    .and_then(|source| self.start_pipeline(source, recorder));
-                if started.is_err()
-                    && let Err(stop_err) = self.stop()
-                {
+            Err(e) => {
+                // any pipeline that did start has dropped, which stopped it
+                if let Err(stop_err) = self.stop() {
                     warn!("cleanup after failed start also failed: {stop_err}")
                 }
-                started
+                Err(e)
             }
         }
     }
 
-    fn start_pipeline(
-        &mut self,
-        source: impl PacketSource<Packet = JpegPacket>,
-        recorder: Option<Recorder>,
-    ) -> error::Result<FrameReceiver> {
-        let (color_pipeline, frames) = match recorder {
-            Some(recorder) => ColorPipeline::start(RecordingSource::new(source, recorder))?,
-            None => ColorPipeline::start(source)?,
+    /// The tables the depth processor needs, built from the calibration
+    /// read at open.
+    fn depth_tables(&self) -> error::Result<DepthTables> {
+        let device = self.device().ok_or(Error::MissingDepthCalibration)?;
+        let (Some(ir_params), Some(p0_tables)) = (&device.ir_camera_params, &device.p0_tables)
+        else {
+            return Err(Error::MissingDepthCalibration);
         };
-        self.color_pipeline = Some(color_pipeline);
-        self.state = State::Streaming;
-        Ok(frames)
+        Ok(DepthTables::new(ir_params, p0_tables))
     }
 
-    /// Stops the stream. The receiver from [`start`](Self::start) then
-    /// returns [`RecvError::Disconnected`](crate::RecvError::Disconnected).
-    /// Does nothing if not streaming.
+    /// Stops the streams. The receivers from [`start`](Self::start) or
+    /// [`start_streams`](Self::start_streams) then return
+    /// [`RecvError::Disconnected`](crate::RecvError::Disconnected). Does
+    /// nothing if not streaming.
     ///
-    /// Returns the first error: the one that ended the stream early, such as
-    /// the device being unplugged or a replay file that couldn't be read, or
+    /// Returns the first error: one that ended a stream early, such as the
+    /// device being unplugged or a replay file that couldn't be read, or
     /// else one from the stop commands.
     pub fn stop(&mut self) -> error::Result<()> {
         if self.state != State::Streaming {
             debug!("not streaming, nothing to stop");
             return Ok(());
         }
-        info!("stopping color stream");
+        info!("stopping streams");
 
         let mut stream_result = Ok(());
         if let Some(color_pipeline) = self.color_pipeline.take() {
             (self.last_stats, stream_result) = color_pipeline.stop();
         }
+        if let Some(depth_pipeline) = self.depth_pipeline.take() {
+            let depth_result;
+            (self.last_depth_stats, depth_result) = depth_pipeline.stop();
+            stream_result = stream_result.and(depth_result);
+        }
 
-        // the pipeline has returned the usb transfers, so the device can stop
+        // the pipelines have returned the usb transfers, so the device can stop
         let device_result = match &mut self.backend {
             Backend::Device(device) => device.stop_streaming(),
             Backend::Replay { .. } => Ok(()),
@@ -298,7 +336,7 @@ impl Kinect {
         // only the device decides whether it's still streaming
         if device_result.is_ok() {
             self.state = State::Open;
-            info!("color stream stopped");
+            info!("streams stopped");
         }
         stream_result.and(device_result)
     }
@@ -339,6 +377,14 @@ impl Kinect {
             .as_ref()
             .map_or(self.last_stats, ColorPipeline::stats)
     }
+
+    /// Like [`stats`](Self::stats), for the depth stream: packets from the
+    /// IR endpoint, and frames from the depth processor.
+    pub fn depth_stats(&self) -> StreamStats {
+        self.depth_pipeline
+            .as_ref()
+            .map_or(self.last_depth_stats, DepthPipeline::stats)
+    }
 }
 
 impl Drop for Kinect {
@@ -355,9 +401,37 @@ impl Device {
     const STATUS_REGISTER: u32 = 0x090000;
     const STATUS_POLL_INTERVAL: Duration = Duration::from_millis(100);
 
-    /// Sends the commands that start the color stream.
+    /// Sends the start commands, then starts a pipeline for each stream
+    /// asked for: color if `pool` is given, depth if `depth_tables` is.
+    ///
+    /// Each source is made just before its pipeline starts, so its transfers
+    /// are read from as soon as they're queued. IR transfers left unread
+    /// through the color pipeline's CUDA setup make the IR interface fail to
+    /// stop later.
+    fn start_pipelines(
+        &mut self,
+        pool: Option<HostPool>,
+        depth_tables: Option<DepthTables>,
+        recorder: Option<Recorder>,
+    ) -> error::Result<Pipelines> {
+        self.start_streaming()?;
+        let color = pool
+            .map(|pool| {
+                let source = UsbSource::new(self.usb.control_and_rgb_interface(), pool)?;
+                start_color(source, recorder)
+            })
+            .transpose()?;
+        // after start_streaming, which switches the IR interface to the alt
+        // setting with the iso endpoint
+        let depth = depth_tables
+            .map(|tables| DepthPipeline::start(IsoSource::new(self.usb.ir_interface())?, tables))
+            .transpose()?;
+        Ok(Pipelines { color, depth })
+    }
+
+    /// Sends the commands that start the color and depth streams.
     fn start_streaming(&mut self) -> error::Result<()> {
-        info!("starting color stream");
+        info!("sending start commands");
 
         self.usb.set_video_function_enabled(true)?;
 
@@ -397,13 +471,13 @@ impl Device {
         debug!("status: {:?}", status);
 
         self.tx.execute(&Command::set_streaming_enabled())?;
-        info!("color stream started");
+        info!("start commands sent");
 
         Ok(())
     }
 
-    /// Sends all the commands that stop the color stream, then reports the
-    /// first error.
+    /// Sends all the commands that stop the streams, then reports the first
+    /// error.
     fn stop_streaming(&mut self) -> error::Result<()> {
         let mut result = self
             .usb
@@ -459,6 +533,49 @@ impl Device {
         info!("device closed");
         mode_on.and(mode_off).map(|_| ())
     }
+}
+
+/// The pipelines of the streams started, with their receivers.
+struct Pipelines {
+    color: Option<(ColorPipeline, FrameReceiver)>,
+    depth: Option<(DepthPipeline, DepthFrameReceiver)>,
+}
+
+/// Starts the color pipeline on `source`, saving its packets with
+/// `recorder` if there is one.
+fn start_color(
+    source: impl PacketSource<Packet = JpegPacket>,
+    recorder: Option<Recorder>,
+) -> error::Result<(ColorPipeline, FrameReceiver)> {
+    match recorder {
+        Some(recorder) => ColorPipeline::start(RecordingSource::new(source, recorder)),
+        None => ColorPipeline::start(source),
+    }
+}
+
+/// Starts the color pipeline of a replay if `pool` is given. A replay has no
+/// depth calibration, so no depth stream.
+fn start_replay(
+    dir: &Path,
+    mode: ReplayMode,
+    pool: Option<HostPool>,
+    recorder: Option<Recorder>,
+) -> error::Result<Pipelines> {
+    let color = pool
+        .map(|pool| start_color(ReplaySource::new(dir, mode, pool)?, recorder))
+        .transpose()?;
+    Ok(Pipelines { color, depth: None })
+}
+
+/// The receivers for the streams started by [`Kinect::start_streams`],
+/// `None` for a stream that wasn't asked for.
+#[derive(Debug)]
+#[non_exhaustive]
+pub struct Streams {
+    /// Color frames.
+    pub color: Option<FrameReceiver>,
+    /// IR and depth frames.
+    pub depth: Option<DepthFrameReceiver>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

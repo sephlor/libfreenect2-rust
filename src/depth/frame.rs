@@ -96,5 +96,6 @@ impl fmt::Debug for DepthFrame {
     }
 }
 
-/// Receives the IR and depth frames of a depth stream. See [`FrameReceiver`].
+/// Receives depth frames from a stream started by
+/// [`Kinect::start_streams`](crate::Kinect::start_streams). See [`FrameReceiver`].
 pub type DepthFrameReceiver = FrameReceiver<DepthFrame>;

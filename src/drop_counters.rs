@@ -43,15 +43,17 @@ impl StreamCounters {
 #[derive(Default, Debug, Clone, Copy)]
 #[non_exhaustive]
 pub struct StreamStats {
-    /// Complete JPEG packets handed to the decoder, including dropped ones.
+    /// Complete packets (JPEG for color, raw measurements for depth) handed
+    /// to the decoder or depth processor, including dropped ones.
     pub packets_completed: u64,
-    /// Complete JPEG packets dropped before decoding: the decode thread was
-    /// busy, and a newer packet replaced this one while it waited.
+    /// Complete packets dropped before decoding or processing: that thread
+    /// was busy, and a newer packet replaced this one while it waited.
     pub packets_dropped: u64,
-    /// Frames the decoder produced, including dropped ones.
+    /// Frames the decoder or depth processor produced, including dropped
+    /// ones.
     pub frames_decoded: u64,
-    /// Decoded frames dropped because a newer frame replaced them before
-    /// they were taken from the [`FrameReceiver`](crate::FrameReceiver).
+    /// Frames dropped because a newer frame replaced them before they were
+    /// taken from the [`FrameReceiver`](crate::FrameReceiver).
     pub frames_dropped: u64,
 }
 

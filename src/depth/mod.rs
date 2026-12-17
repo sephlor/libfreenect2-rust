@@ -1,6 +1,3 @@
-// Built up over several commits and wired into Kinect at the end.
-#![allow(dead_code, unused_imports)]
-
 mod frame;
 mod parser;
 mod pipeline;
