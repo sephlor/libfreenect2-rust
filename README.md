@@ -2,7 +2,7 @@
 
 [![CI](https://github.com/sephlor/libfreenect2-rust/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/sephlor/libfreenect2-rust/actions/workflows/ci.yml)
 
-A Rust driver for the Kinect v2, modeled on the C++ [libfreenect2](https://github.com/OpenKinect/libfreenect2). It speaks the device's USB protocol directly, decodes 1920×1080 video on the GPU with nvJPEG, and hands out frames through a small, safe API. It also streams IR and depth from the time-of-flight sensor over isochronous USB, processed on the CPU. Like libfreenect2, `start()` runs both streams, and `start_streams(color, depth)` picks.
+A Rust driver for the Kinect v2, modeled on the C++ [libfreenect2](https://github.com/OpenKinect/libfreenect2). It speaks the device's USB protocol directly, decodes 1920×1080 video on the GPU with nvJPEG, and hands out frames through a small, safe API. It also streams IR and depth from the time-of-flight sensor over isochronous USB, processed on the CPU. Like libfreenect2, `start()` runs both streams, `start_streams(color, depth)` picks, and `Registration` maps depth onto color.
 
 ![Pose skeletons drawn over live Kinect v2 color video](https://github.com/user-attachments/assets/df8f65c4-3f5b-4937-9e0c-4b8b4ef560cc)
 
@@ -14,6 +14,7 @@ A Rust driver for the Kinect v2, modeled on the C++ [libfreenect2](https://githu
 - **GPU decode through hand-written FFI:** a minimal nvJPEG binding with a safe wrapper. Lifetimes stop a decoder state from outliving its library handle, and buffer sizes are checked before anything reaches C.
 - **Pinned host memory from a CUDA memory pool:** compressed frames are assembled in page-locked buffers that return to the pool when dropped. This depends on a method in an [unmerged PR to NVIDIA's cuda-rust](https://github.com/NVIDIA/cuda-rust/pull/1803).
 - **Depth on the CPU:** isochronous USB through [a fork of `nusb`](https://github.com/sephlor/nusb/tree/paroga-iso), and a port of libfreenect2's CPU depth processor whose output matches the C++ on live packets to float rounding.
+- **Registration:** a port of libfreenect2's depth-to-color mapping that gives the color seen by each depth pixel and the depth under each color pixel, bit-identical to the C++ on live frames.
 - **No frame backlog:** every handoff between threads holds at most one item, and a newer item replaces a waiting one. A slow consumer always gets the newest frame, without building up a queue or stalling USB.
 - **Record and replay:** save a session's compressed packets to disk, then play them back through the same decode pipeline without a Kinect, either live-paced or as fast as possible for benchmarking.
 - **Works without a GPU:** turn off the `cuda` feature for heap buffers and CPU decoding with [`zune-jpeg`](https://crates.io/crates/zune-jpeg) (works much faster in `--release` mode).
@@ -40,6 +41,14 @@ fn main() -> libfreenect2_rust::Result<()> {
 ```
 
 Frames are packed RGB and carry the device's timestamp, exposure, gain and gamma. `frame.timings()` returns a `FrameTimings` with the `Instant` the frame passed each stage (packet complete, decode start and end, taken by the app), plus helpers like `decode()`, `latency()` and `frame_wait()`. `FrameReceiver` also has `recv`, `recv_timeout` and `try_recv`. `streams.depth` is a `DepthFrameReceiver` (a `FrameReceiver<DepthFrame>`), whose frames carry 512×424 `f32` images: `ir()`, and `depth()` in millimeters with 0 where there's no valid measurement. `kinect.stats()` and `kinect.depth_stats()` return a `StreamStats` with how many packets and frames each stream produced and how many it dropped. Dropping a `Kinect` stops and closes it.
+
+`kinect.registration()` returns a `Registration` built from both cameras' parameters. `registration.apply(&color_frame, &depth_frame)` pairs a color and a depth frame and returns a `Registered` with:
+
+- `undistorted()`: depth with lens distortion removed, 512×424, mm.
+- `registered()`: the color each depth pixel sees, 512×424 RGB, black where the color camera's view is blocked.
+- `big_depth()`: depth projected onto the color image, 1920×1080, mm, infinity where there's none. A color pixel's depth, such as a pose keypoint's, is `big_depth()[y * 1920 + x]`.
+
+`registration.point_xyz(undistorted, row, col)` turns an undistorted pixel into a 3D point in meters, and `color_pixel(x, y, z)` maps one depth pixel. The cameras aren't synchronized, so pair frames taken close together.
 
 `Kinect::replay` plays back a recording through the same pipeline and returns the same `FrameReceiver`, which ends after the last frame. Recordings only have color for now:
 
@@ -100,6 +109,7 @@ The depth stream has its own pipeline of the same shape, fed by the IR endpoint'
 | [`camera_params`](src/camera_params.rs) | `ColorCameraParams` and `IrCameraParams`, read from the device on open |
 | [`drop_counters`](src/drop_counters.rs) | Packet and frame counters, and the public `StreamStats` |
 | [`kinect`](src/kinect.rs) | Device and replay lifecycle, the public `Kinect` type, and the `Streams` that `start` returns |
+| [`registration`](src/registration.rs) | The public `Registration`, mapping between the depth and color cameras |
 | [`replay`](src/replay.rs) | Reading recorded packets, and the public `ReplayMode` |
 
 ## Design notes
@@ -135,7 +145,7 @@ cargo run --release --no-default-features --example view
 
 | Example | What it does |
 |---|---|
-| [`view`](examples/view.rs) | Color, IR and depth in one OpenGL window, laid out like libfreenect2's Protonect (Esc to exit). `--no-color` or `--no-depth` turns a stream off. `--record SECS` saves the color packets to `output/recordings/<unix seconds>/` for `SECS` seconds, then stops. Use `--release`: depth is processed on the CPU |
+| [`view`](examples/view.rs) | Color, IR, depth and the color registered to depth in one OpenGL window, laid out like libfreenect2's Protonect (Esc to exit). `--no-color` or `--no-depth` turns a stream off. `--record SECS` saves the color packets to `output/recordings/<unix seconds>/` for `SECS` seconds, then stops. Use `--release`: depth is processed on the CPU |
 | [`info`](examples/info.rs) | Prints serial number, firmware version and color and IR camera parameters |
 | [`pose`](examples/pose.rs) | Pose estimation with a YOLO pose model, drawn over the video. Runs ONNX Runtime directly, with hand-written preprocessing, decoding of the output and NMS. Uses the CUDA execution provider, falling back to CPU. `pose [MODEL]`, defaulting to `~/dev/models/yolo26n-pose.onnx`. `--save-video [PATH]` also saves the annotated video as an MP4 through ffmpeg, using NVENC when available, to `output/saved_videos/<unix seconds>.mp4` by default. In a benchmark every frame is saved; otherwise frames are skipped while ffmpeg is busy |
 | [`pose_ultralytics`](examples/pose_ultralytics.rs) | The same through the off-the-shelf [`ultralytics-inference`](https://crates.io/crates/ultralytics-inference) crate, for comparison. Same `[MODEL]` and `--save-video` arguments. AGPL-3.0, see [License](#license) |
@@ -157,7 +167,7 @@ cargo run --release --example pose -- --replay --benchmark --headless
 
 A benchmark with a window is held back by the display's refresh rate, so its numbers aren't throughput; the examples warn about this when they start.
 
-On exit, these examples print a summary: what was run (source, frame count, decoder, GPU, git commit, build profile, plus the pipeline, execution provider and model for the pose examples, and the saved video if there is one), the `StreamStats` drop counts, and a table of per-stage timings (decode, library total, frame wait, the pose stages, and end to end) with mean, median, p99 and max. `view` prints the drop counts and timings for each stream it ran; for depth, "decode" is the depth processing. `lost before parsing` counts gaps in the device's sequence numbers that neither handoff explains. These are usually frames the Kinect numbered but never sent, most often while the stream is starting.
+On exit, these examples print a summary: what was run (source, frame count, decoder, GPU, git commit, build profile, plus the pipeline, execution provider and model for the pose examples, and the saved video if there is one), the `StreamStats` drop counts, and a table of per-stage timings (decode, library total, frame wait, the pose stages, and end to end) with mean, median, p99 and max. `view` prints the drop counts and timings for each stream it ran; for depth, "decode" is the depth processing, and a "registration" row times the registration of each depth frame. `lost before parsing` counts gaps in the device's sequence numbers that neither handoff explains. These are usually frames the Kinect numbered but never sent, most often while the stream is starting.
 
 Set `RUST_LOG=debug` for per-frame logging. The repo also includes a [devcontainer](.devcontainer) with the CUDA and Rust toolchains, and ffmpeg for `--save-video`.
 
@@ -168,13 +178,13 @@ cargo test --no-default-features   # no GPU or Kinect needed
 cargo test                         # adds the nvJPEG tests, needs an NVIDIA GPU
 ```
 
-The tests cover command encoding, response parsing, transaction validation, the one-slot handoff between pipeline threads, and on the depth side the subpacket parser, the lookup tables, the 11-bit measurement decoding and the depth pipeline. The GPU tests also check malformed JPEG input, and compare a full decode against both the source image and an independent CPU decoder. The nvJPEG tests currently expect version 13.3.
+The tests cover command encoding, response parsing, transaction validation, the one-slot handoff between pipeline threads, and on the depth side the subpacket parser, the lookup tables, the 11-bit measurement decoding and the depth pipeline, and for registration the per-pixel mapping and the occlusion filter. The GPU tests also check malformed JPEG input, and compare a full decode against both the source image and an independent CPU decoder. The nvJPEG tests currently expect version 13.3.
 
 CI checks formatting, then builds, lints and tests without CUDA, and builds with CUDA in NVIDIA's container. It has no GPU or Kinect, so the GPU tests and streaming are checked by hand.
 
 ## Limitations
 
-- No registration, and no record or replay for depth.
+- No record or replay for depth. Registration pairs the latest frames rather than matching timestamps.
 - Depth is processed on the CPU only, at about 22 fps on a GB10 in release.
 - `nusb` comes from [a fork's branch](https://github.com/sephlor/nusb/tree/paroga-iso), which implements the API proposed in [PR #263](https://github.com/kevinmehall/nusb/pull/263), until isochronous support is released.
 - Decoded frames are copied back to host memory, even when the next step is on the GPU.
@@ -187,9 +197,9 @@ CI checks formatting, then builds, lints and tests without CUDA, and builds with
 
 ## Roadmap
 
-1. Registration of depth onto color.
-2. Record and replay for depth.
-3. Depth processing on the GPU.
+1. Record and replay for depth.
+2. Depth-aware pose: the depth and 3D position of each keypoint, using registration.
+3. Depth processing and registration on the GPU.
 
 After that, smaller improvements that may or may not happen:
 
