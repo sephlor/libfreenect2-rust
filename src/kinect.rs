@@ -16,7 +16,7 @@ use crate::replay::ReplaySource;
 use crate::rgb::{ColorPipeline, JpegPacket};
 use crate::usb::bulk_stream::UsbSource;
 use crate::usb::iso_stream::IsoSource;
-use crate::usb::recorder::{Recorder, RecordingSource};
+use crate::usb::recorder::{CalibrationResponses, Recorder, RecordingSource};
 use crate::usb::{self, DeviceHandle};
 use crate::{DepthFrameReceiver, FrameReceiver, ReplayMode, StreamStats};
 
@@ -84,6 +84,8 @@ struct Device {
     color_camera_params: Option<ColorCameraParams>,
     ir_camera_params: Option<IrCameraParams>,
     p0_tables: Option<P0Tables>,
+    /// Saved with each recording, for [`Kinect::replay`].
+    calibration: CalibrationResponses,
 }
 
 impl Kinect {
@@ -194,18 +196,27 @@ impl Kinect {
                 from serial number {serial} in device protocol"
             );
         }
-        let ir_camera_params = response::parse_ir_camera_params(&ir_params_bytes?);
+        let ir_params_bytes = ir_params_bytes?;
+        let ir_camera_params = response::parse_ir_camera_params(&ir_params_bytes);
         if ir_camera_params.is_none() {
             warn!("failed to read IR camera params");
         }
-        let p0_tables = P0Tables::from_response(&p0_bytes?);
+        let p0_bytes = p0_bytes?;
+        let p0_tables = P0Tables::from_response(&p0_bytes);
         if p0_tables.is_none() {
             warn!("failed to read P0 tables");
         }
-        let color_camera_params = response::parse_color_camera_params(&params_bytes?);
+        let params_bytes = params_bytes?;
+        let color_camera_params = response::parse_color_camera_params(&params_bytes);
         if color_camera_params.is_none() {
             warn!("failed to read color camera params");
         }
+        // only kept when they parsed, so a replay never gets one that doesn't
+        let calibration = CalibrationResponses {
+            ir_params: ir_camera_params.is_some().then_some(ir_params_bytes),
+            p0_tables: p0_tables.is_some().then_some(p0_bytes),
+            color_params: color_camera_params.is_some().then_some(params_bytes),
+        };
 
         let device = Device {
             usb,
@@ -215,6 +226,7 @@ impl Kinect {
             color_camera_params,
             ir_camera_params,
             p0_tables,
+            calibration,
         };
         Ok(Self::new(Backend::Device(Box::new(device))))
     }
@@ -230,9 +242,10 @@ impl Kinect {
         })
     }
 
-    /// Dev tool: saves the raw color packets of the next [`start`](Self::start)
-    /// to `dir` for [`replay`](Self::replay). Applies to that one start only.
-    /// The start fails if `dir` already has files.
+    /// Dev tool: saves the raw color packets of the next
+    /// [`start_streams`](Self::start_streams), with when each arrived and the
+    /// camera calibration, to `dir` for [`replay`](Self::replay). Applies to
+    /// that one start only. The start fails if `dir` already has files.
     #[doc(hidden)]
     pub fn record_to(&mut self, dir: impl Into<PathBuf>) {
         self.record_dir = Some(dir.into());
@@ -273,7 +286,10 @@ impl Kinect {
         } else {
             None
         };
-        let recorder = self.record_dir.take().map(Recorder::start).transpose()?;
+        let recorder = match self.record_dir.take() {
+            Some(dir) => Some(Recorder::start(dir, self.calibration_responses())?),
+            None => None,
+        };
 
         // from here on a failure needs stop, for the device's stop commands
         self.state = State::Streaming;
@@ -300,6 +316,17 @@ impl Kinect {
                 Err(e)
             }
         }
+    }
+
+    /// The raw calibration responses read at open, saved with a recording.
+    /// A replay has none.
+    fn calibration_responses(&self) -> &CalibrationResponses {
+        static NONE: CalibrationResponses = CalibrationResponses {
+            ir_params: None,
+            p0_tables: None,
+            color_params: None,
+        };
+        self.device().map_or(&NONE, |device| &device.calibration)
     }
 
     /// The tables the depth processor needs, built from the calibration
