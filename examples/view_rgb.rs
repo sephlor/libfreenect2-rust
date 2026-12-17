@@ -11,6 +11,7 @@ use log::error;
 use crate::common::args::{ExampleArgs, RECORDINGS};
 use crate::common::metrics::RunMetrics;
 use crate::common::render;
+use crate::common::run_info::RunInfo;
 
 /// Shows the Kinect's color stream, or a recording.
 #[derive(Parser)]
@@ -41,7 +42,9 @@ fn main() -> ExitCode {
 
 fn run() -> Result<(), Box<dyn Error>> {
     let args = Args::parse();
-    let mut kinect = args.example.open()?;
+    let (mut kinect, source) = args.example.open()?;
+    let mut run_info = RunInfo::new();
+    run_info.add("source", source);
     if args.record.is_some() {
         kinect.record_to(new_recording_dir());
     }
@@ -72,6 +75,7 @@ fn run() -> Result<(), Box<dyn Error>> {
 
     kinect.stop()?;
 
+    run_info.print(&[("frames", metrics.frame_count().to_string())]);
     metrics.print_summary(kinect.stats());
     kinect.close()?;
 

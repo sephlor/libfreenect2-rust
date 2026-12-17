@@ -30,10 +30,13 @@ pub struct ExampleArgs {
 }
 
 impl ExampleArgs {
-    /// Opens the Kinect, or a replay if `--replay` was given.
-    pub fn open(&self) -> Result<Kinect, Box<dyn Error>> {
+    /// Opens the Kinect, or a replay if `--replay` was given. Also returns
+    /// what was opened, for the run summary.
+    pub fn open(&self) -> Result<(Kinect, String), Box<dyn Error>> {
         let Some(dir) = &self.replay else {
-            return Ok(Kinect::open_default()?);
+            let kinect = Kinect::open_default()?;
+            let source = format!("Kinect {}", kinect.serial().unwrap_or("unknown"));
+            return Ok((kinect, source));
         };
 
         let dir = match dir {
@@ -52,7 +55,8 @@ impl ExampleArgs {
                 back, so the numbers aren't throughput. Add --headless for throughput."
             );
         }
-        Ok(Kinect::replay(dir, mode))
+        let source = format!("replay of {} in {mode:?} mode", dir.display());
+        Ok((Kinect::replay(dir, mode), source))
     }
 }
 

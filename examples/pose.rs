@@ -19,6 +19,7 @@ use ort::session::builder::GraphOptimizationLevel;
 
 use crate::common::args::ExampleArgs;
 use crate::common::metrics::{PoseStages, RunMetrics};
+use crate::common::run_info::RunInfo;
 
 /// Kinect color frame size.
 const FRAME_WIDTH: usize = 1920;
@@ -82,7 +83,7 @@ struct Args {
 
 fn run() -> Result<(), Box<dyn Error>> {
     let args = Args::parse();
-    let mut kinect = args.example.open()?;
+    let (mut kinect, source) = args.example.open()?;
     let mut metrics = RunMetrics::new();
 
     let model_path = match args.model {
@@ -108,6 +109,12 @@ fn run() -> Result<(), Box<dyn Error>> {
     let mut model = builder.commit_from_file(&model_path)?;
 
     info!("inference on: {ep_name}");
+
+    let mut run_info = RunInfo::new();
+    run_info.add("pipeline", "custom");
+    run_info.add("execution provider", ep_name);
+    run_info.add("model", model_path.display());
+    run_info.add("source", source);
 
     // Warm up
     let blank = vec![PAD_VALUE; 3 * PLANE];
@@ -178,6 +185,7 @@ fn run() -> Result<(), Box<dyn Error>> {
 
     kinect.stop()?;
 
+    run_info.print(&[("frames", metrics.frame_count().to_string())]);
     metrics.print_summary(kinect.stats());
     match inference_thread.join() {
         Ok(Ok(())) => {}

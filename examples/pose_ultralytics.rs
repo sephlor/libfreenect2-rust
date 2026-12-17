@@ -16,6 +16,7 @@ use ultralytics_inference::annotate::AnnotateOptions;
 
 use crate::common::args::ExampleArgs;
 use crate::common::metrics::{PoseStages, RunMetrics};
+use crate::common::run_info::RunInfo;
 
 fn main() -> ExitCode {
     env_logger::Builder::new()
@@ -45,7 +46,7 @@ struct Args {
 
 fn run() -> Result<(), Box<dyn Error>> {
     let args = Args::parse();
-    let mut kinect = args.example.open()?;
+    let (mut kinect, source) = args.example.open()?;
     let mut metrics = RunMetrics::new();
 
     let model_path = match args.model {
@@ -57,6 +58,12 @@ fn run() -> Result<(), Box<dyn Error>> {
     let mut model = YOLOModel::load(&model_path)?;
 
     info!("inference on: {}", model.execution_provider());
+
+    let mut run_info = RunInfo::new();
+    run_info.add("pipeline", "ultralytics");
+    run_info.add("execution provider", model.execution_provider());
+    run_info.add("model", model_path.display());
+    run_info.add("source", source);
 
     let frames = kinect.start()?;
 
@@ -133,6 +140,7 @@ fn run() -> Result<(), Box<dyn Error>> {
 
     kinect.stop()?;
 
+    run_info.print(&[("frames", metrics.frame_count().to_string())]);
     metrics.print_summary(kinect.stats());
     let _ = inference.join();
 
