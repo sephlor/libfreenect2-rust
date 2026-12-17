@@ -11,6 +11,7 @@ use crate::error::{self, Error};
 use crate::host_memory::HostPool;
 use crate::pipeline::PacketSource;
 use crate::protocol::{Command, CommandTransaction, response};
+use crate::registration::Registration;
 use crate::replay::ReplaySource;
 use crate::rgb::{ColorPipeline, JpegPacket};
 use crate::usb::bulk_stream::UsbSource;
@@ -127,6 +128,16 @@ impl Kinect {
     /// this is a replay.
     pub fn ir_camera_params(&self) -> Option<&IrCameraParams> {
         self.device()?.ir_camera_params.as_ref()
+    }
+
+    /// A [`Registration`] between this Kinect's depth and color cameras, or
+    /// `None` if either camera's parameters couldn't be read or this is a
+    /// replay.
+    pub fn registration(&self) -> Option<Registration> {
+        Some(Registration::new(
+            self.ir_camera_params()?,
+            self.color_camera_params()?,
+        ))
     }
 
     /// Opens the Kinect with this serial number (see [`list_kinects`]).
