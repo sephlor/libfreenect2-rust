@@ -49,7 +49,7 @@ impl DeviceHandle {
         &self.control_and_rgb_interface
     }
 
-    pub(super) fn ir_interface(&self) -> &Interface {
+    pub(crate) fn ir_interface(&self) -> &Interface {
         &self.ir_interface
     }
 

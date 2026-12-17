@@ -1,8 +1,11 @@
-//! USB access to the Kinect: discovery, open/reset, and standard control requests.
+//! USB access to the Kinect: discovery, open/reset, standard control requests,
+//! and the color (bulk) and IR (isochronous) streams.
 
 pub(crate) mod bulk_stream;
 mod control;
 mod device;
+#[allow(dead_code)] // wired into Kinect in a later commit
+pub(crate) mod iso_stream;
 pub(crate) mod recorder;
 
 use std::time::Duration;
