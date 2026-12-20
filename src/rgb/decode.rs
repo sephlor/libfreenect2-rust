@@ -74,6 +74,8 @@ pub(crate) fn run_gpu(
             }
             Err(e) => return Err(e),
         }
+        // decode_rgbi synchronized, so the pixels are in device memory
+        let processed = Instant::now();
 
         // change this to a new pinned host buffer so we copy to pinned memory, or render from device
         let mut data = vec![0; size];
@@ -83,6 +85,7 @@ pub(crate) fn run_gpu(
         let timings = FrameTimings {
             packet_complete: packet.completed_at(),
             decode_start,
+            processed,
             decode_end,
             // replaced when the app takes the frame from the FrameReceiver
             taken: decode_end,
@@ -138,6 +141,8 @@ pub(crate) fn run_cpu(
         let timings = FrameTimings {
             packet_complete: packet.completed_at(),
             decode_start,
+            // decoded straight into host memory, so there's no copy
+            processed: decode_end,
             decode_end,
             // replaced when the app takes the frame from the FrameReceiver
             taken: decode_end,

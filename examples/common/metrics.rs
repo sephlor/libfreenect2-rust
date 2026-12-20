@@ -130,7 +130,11 @@ fn print_stages(rows: &[FrameRecord]) {
     //     "packet wait",
     //     &mut stage(|t| t.library_timings.packet_wait()),
     // );
-    print_stats("decode", &mut stage(|t| t.library_timings.decode()));
+    print_stats("decode", &mut stage(|t| t.library_timings.process()));
+    print_stats(
+        "copy to host",
+        &mut stage(|t| t.library_timings.copy_to_host()),
+    );
     print_stats("library total", &mut stage(|t| t.library_timings.latency()));
     print_stats("frame wait", &mut stage(|t| t.library_timings.frame_wait()));
     print_stats(

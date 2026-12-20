@@ -32,6 +32,8 @@ pub(crate) fn run_cpu(
         let timings = FrameTimings {
             packet_complete: packet.completed_at(),
             decode_start,
+            // processed straight into host memory, so there's no copy
+            processed: decode_end,
             decode_end,
             // replaced when the app takes the frame from the DepthFrameReceiver
             taken: decode_end,

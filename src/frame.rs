@@ -13,6 +13,10 @@ pub struct FrameTimings {
     pub packet_complete: Instant,
     /// The decode thread started on this packet.
     pub decode_start: Instant,
+    /// The decoder's output was ready in its own memory: device memory for a
+    /// GPU decoder, before the copy to host memory. The same as
+    /// [`decode_end`](Self::decode_end) for a CPU decoder, which has no copy.
+    pub processed: Instant,
     /// Decoding finished and the pixels were in host memory.
     pub decode_end: Instant,
     /// The app took the frame from the [`FrameReceiver`].
@@ -38,9 +42,22 @@ impl FrameTimings {
         self.decode_start - self.packet_complete
     }
 
-    /// Calculated decode duration for a frame, including copy to host.
+    /// The whole decode: [`process`](Self::process) plus
+    /// [`copy_to_host`](Self::copy_to_host).
     pub fn decode(&self) -> Duration {
         self.decode_end - self.decode_start
+    }
+
+    /// Decoding (JPEG) or depth processing alone, without the copy to host
+    /// memory.
+    pub fn process(&self) -> Duration {
+        self.processed - self.decode_start
+    }
+
+    /// Copying the decoder's output from device to host memory, including
+    /// allocating the host buffer. Zero for a CPU decoder.
+    pub fn copy_to_host(&self) -> Duration {
+        self.decode_end - self.processed
     }
 
     /// From packet complete to decode end, excluding time spent waiting in the [FrameReceiver](crate::FrameReceiver).
