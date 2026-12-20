@@ -133,8 +133,102 @@ static __device__ void process_measurement_triple(float ab_multiplier_per_frq,
 
 // TAU and the f32 log constants Rust's std uses.
 #define TAU 6.283185307179586
+#define LOG2_E 1.44269504088896340735992468100189214f
 #define LOG10_2 0.301029995663981195213738894724493027f
 #define LOG2_10 3.32192809488736234787031942948939018f
+
+// nan_to_inf in processor.rs: the C++ uses `x == x` to catch NaN from
+// 1/sqrt and replaces it with infinity.
+static __device__ float nan_to_inf(float v)
+{
+    return isnan(v) ? INFINITY : v;
+}
+
+// CpuDepthProcessor::filter_pixel_stage1: joint bilateral filter over the 3x3
+// neighbourhood of (x, y), into out. Returns false if the neighbourhood looked
+// like an edge.
+static __device__ bool filter_pixel_stage1(unsigned x, unsigned y,
+                                           const Measurements* __restrict__ m,
+                                           Measurements& out)
+{
+    const Measurements& center = m[y * WIDTH + x];
+    bool bilateral_max_edge_test = true;
+
+    if (x < 1 || y < 1 || x > 510 || y > 422) {
+        out = center;
+        return bilateral_max_edge_test;
+    }
+
+#pragma unroll
+    for (unsigned offset = 0; offset < 9; offset += 3) {
+        const float* m_ptr = &center.v[offset];
+        float norm2 = m_ptr[0] * m_ptr[0] + m_ptr[1] * m_ptr[1];
+        float inv_norm = nan_to_inf(1.0f / sqrtf(norm2));
+        float m_normalized[2] = {m_ptr[0] * inv_norm, m_ptr[1] * inv_norm};
+
+        float weight_acc = 0.0f;
+        float weighted_m_acc[2] = {0.0f, 0.0f};
+
+        float threshold = (params.joint_bilateral_ab_threshold * params.joint_bilateral_ab_threshold)
+                          / (params.ab_multiplier * params.ab_multiplier);
+        float joint_bilateral_exp = params.joint_bilateral_exp;
+
+        if (norm2 < threshold) {
+            threshold = 0.0f;
+            joint_bilateral_exp = 0.0f;
+        }
+
+        float dist_acc = 0.0f;
+
+        unsigned j = 0;
+#pragma unroll
+        for (int yi = -1; yi <= 1; ++yi) {
+#pragma unroll
+            for (int xi = -1; xi <= 1; ++xi) {
+                float kernel = params.gaussian_kernel[j];
+                ++j;
+
+                if (yi == 0 && xi == 0) {
+                    weight_acc += kernel;
+                    weighted_m_acc[0] += kernel * m_ptr[0];
+                    weighted_m_acc[1] += kernel * m_ptr[1];
+                    continue;
+                }
+
+                unsigned neighbor = (unsigned)((int)y + yi) * WIDTH + (unsigned)((int)x + xi);
+                const float* other = &m[neighbor].v[offset];
+                float other_norm2 = other[0] * other[0] + other[1] * other[1];
+                float other_inv_norm = nan_to_inf(1.0f / sqrtf(other_norm2));
+                float other_normalized[2] = {other[0] * other_inv_norm,
+                                             other[1] * other_inv_norm};
+
+                float dist = -(other_normalized[0] * m_normalized[0]
+                               + other_normalized[1] * m_normalized[1]);
+                dist += 1.0f;
+                dist *= 0.5f;
+
+                float weight = 0.0f;
+                if (other_norm2 >= threshold) {
+                    weight = kernel * expf(-LOG2_E * joint_bilateral_exp * dist);
+                    dist_acc += dist;
+                }
+
+                weighted_m_acc[0] += weight * other[0];
+                weighted_m_acc[1] += weight * other[1];
+                weight_acc += weight;
+            }
+        }
+
+        bilateral_max_edge_test =
+            bilateral_max_edge_test && dist_acc < params.joint_bilateral_max_edge;
+
+        out.v[offset] = 0.0f < weight_acc ? weighted_m_acc[0] / weight_acc : 0.0f;
+        out.v[offset + 1] = 0.0f < weight_acc ? weighted_m_acc[1] / weight_acc : 0.0f;
+        out.v[offset + 2] = m_ptr[2];
+    }
+
+    return bilateral_max_edge_test;
+}
 
 // CpuDepthProcessor::transform_measurements: (a, b, amplitude) to (phase,
 // filtered amplitude, amplitude).
@@ -289,6 +383,25 @@ __global__ void stage1(const unsigned short* __restrict__ data,
                                    *trig[frequency], m0, m1, m2, &out.v[first]);
     }
     m[i] = out;
+}
+
+// The bilateral filter step of CpuDepthProcessor::process: filters m[i] into
+// m_filtered[i], and sets max_edge_test[i] to false if pixel i looked like an
+// edge.
+__global__ void filter_stage1(const Measurements* __restrict__ m,
+                              Measurements* __restrict__ m_filtered,
+                              bool* __restrict__ max_edge_test)
+{
+    unsigned i = blockIdx.x * blockDim.x + threadIdx.x;
+    if (i >= WIDTH * HEIGHT) {
+        return;
+    }
+    unsigned x = i % WIDTH;
+    unsigned y = i / WIDTH;
+
+    Measurements out;
+    max_edge_test[i] = filter_pixel_stage1(x, y, m, out);
+    m_filtered[i] = out;
 }
 
 // CpuDepthProcessor::process_pixel_stage2 with the edge filter off: IR and
