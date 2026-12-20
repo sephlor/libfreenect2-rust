@@ -27,6 +27,8 @@ struct Kernels {
     stage1: Function,
     filter_stage1: Function,
     stage2: Function,
+    stage2_for_edge_filter: Function,
+    filter_stage2: Function,
 }
 
 impl Kernels {
@@ -35,6 +37,8 @@ impl Kernels {
             stage1: module.load_function("stage1")?,
             filter_stage1: module.load_function("filter_stage1")?,
             stage2: module.load_function("stage2")?,
+            stage2_for_edge_filter: module.load_function("stage2_for_edge_filter")?,
+            filter_stage2: module.load_function("filter_stage2")?,
         })
     }
 }
@@ -45,6 +49,7 @@ impl Kernels {
 /// buffers it reuses between packets.
 pub(crate) struct CudaDepthProcessor {
     enable_bilateral_filter: bool,
+    enable_edge_filter: bool,
     stream: Arc<Stream>,
     module: Arc<Module>,
     kernels: Kernels,
@@ -60,6 +65,8 @@ pub(crate) struct CudaDepthProcessor {
     m_filtered: DeviceBuffer<[f32; 9]>,
     /// Per pixel, false if the bilateral filter found an edge.
     max_edge_test: DeviceBuffer<bool>,
+    /// Per pixel: raw depth, depth if it passed the max edge test, IR sum.
+    depth_ir_sum: DeviceBuffer<[f32; 3]>,
     /// The output images.
     ir: DeviceBuffer<f32>,
     depth: DeviceBuffer<f32>,
@@ -83,6 +90,7 @@ impl CudaDepthProcessor {
         let [trig0, trig1, trig2] = &tables.trig_tables;
         Ok(Self {
             enable_bilateral_filter: true,
+            enable_edge_filter: true,
             x_table: DeviceBuffer::from_host(&stream, &tables.x_table)?,
             z_table: DeviceBuffer::from_host(&stream, &tables.z_table)?,
             lut11to16: DeviceBuffer::from_host(&stream, &tables.lut11to16)?,
@@ -96,6 +104,7 @@ impl CudaDepthProcessor {
             m_filtered: DeviceBuffer::zeroed(&stream, PIXELS)?,
             // all true, as without the bilateral filter
             max_edge_test: DeviceBuffer::from_host(&stream, &vec![true; PIXELS])?,
+            depth_ir_sum: DeviceBuffer::zeroed(&stream, PIXELS)?,
             ir: DeviceBuffer::zeroed(&stream, PIXELS)?,
             depth: DeviceBuffer::zeroed(&stream, PIXELS)?,
             kernels: Kernels::load(&module)?,
@@ -107,9 +116,6 @@ impl CudaDepthProcessor {
     /// `data` is a depth packet's 10 subpackets ([`PACKET_SIZE`] bytes).
     /// Writes IR amplitude and depth (mm, 0 where invalid), with row 0 at
     /// the top.
-    ///
-    /// The edge filter isn't ported yet, so for now this matches
-    /// [`CpuDepthProcessor`](super::CpuDepthProcessor) with it off.
     pub(crate) fn process(
         &mut self,
         data: &[u8],
@@ -132,16 +138,38 @@ impl CudaDepthProcessor {
             &self.m
         };
 
-        self.launch(
-            &self.kernels.stage2,
-            [
-                m.cu_deviceptr(),
-                self.x_table.cu_deviceptr(),
-                self.z_table.cu_deviceptr(),
-                self.ir.cu_deviceptr(),
-                self.depth.cu_deviceptr(),
-            ],
-        )?;
+        if self.enable_edge_filter {
+            self.launch(
+                &self.kernels.stage2_for_edge_filter,
+                [
+                    m.cu_deviceptr(),
+                    self.x_table.cu_deviceptr(),
+                    self.z_table.cu_deviceptr(),
+                    self.max_edge_test.cu_deviceptr(),
+                    self.ir.cu_deviceptr(),
+                    self.depth_ir_sum.cu_deviceptr(),
+                ],
+            )?;
+            self.launch(
+                &self.kernels.filter_stage2,
+                [
+                    self.depth_ir_sum.cu_deviceptr(),
+                    self.max_edge_test.cu_deviceptr(),
+                    self.depth.cu_deviceptr(),
+                ],
+            )?;
+        } else {
+            self.launch(
+                &self.kernels.stage2,
+                [
+                    m.cu_deviceptr(),
+                    self.x_table.cu_deviceptr(),
+                    self.z_table.cu_deviceptr(),
+                    self.ir.cu_deviceptr(),
+                    self.depth.cu_deviceptr(),
+                ],
+            )?;
+        }
         self.ir.copy_to_host(&self.stream, ir_out)?;
         self.depth.copy_to_host(&self.stream, depth_out)?;
         Ok(())
@@ -345,27 +373,32 @@ mod tests {
         cpu_depth.iter().filter(|&&depth| depth > 0.0).count()
     }
 
-    /// Both processors, with the bilateral filter on or off and the edge
-    /// filter off.
+    /// Every combination of (bilateral filter, edge filter).
+    const FILTERS: [(bool, bool); 4] = [(false, false), (true, false), (false, true), (true, true)];
+
+    /// Both processors, with the filters set as given.
     fn processors(
         tables: impl Fn() -> DepthTables,
-        bilateral: bool,
+        (bilateral, edge): (bool, bool),
     ) -> (CpuDepthProcessor, CudaDepthProcessor) {
-        let cpu = CpuDepthProcessor::with_filters(tables(), bilateral, false);
+        let cpu = CpuDepthProcessor::with_filters(tables(), bilateral, edge);
         let mut gpu = CudaDepthProcessor::new(&tables()).unwrap();
         gpu.enable_bilateral_filter = bilateral;
+        gpu.enable_edge_filter = edge;
         (cpu, gpu)
     }
 
     #[test]
     fn process_matches_the_cpu() {
         let data = noise(PACKET_SIZE, 2);
-        for bilateral in [false, true] {
-            let (mut cpu, mut gpu) = processors(tables, bilateral);
+        for filters in FILTERS {
+            let (mut cpu, mut gpu) = processors(tables, filters);
             let with_depth = assert_matches_cpu(&mut cpu, &mut gpu, &data);
-            // the noise gets through phase unwrapping often enough to test
-            // depth
-            assert!(with_depth > PIXELS / 10, "{with_depth}");
+            // About 37k pixels get depth with no filters, 8k with only the
+            // edge filter, but only about 65 with both: the bilateral filter
+            // sees edges everywhere in noise, and the edge filter zeroes
+            // them. process_matches_the_cpu_on_a_recording covers that case.
+            assert!(with_depth > 0, "{filters:?}");
         }
     }
 
@@ -400,8 +433,8 @@ mod tests {
         packets.sort();
         assert!(!packets.is_empty(), "no depth packets in {}", dir.display());
 
-        for bilateral in [false, true] {
-            let (mut cpu, mut gpu) = processors(|| DepthTables::new(&ir_params, &p0), bilateral);
+        for filters in FILTERS {
+            let (mut cpu, mut gpu) = processors(|| DepthTables::new(&ir_params, &p0), filters);
             let mut with_depth = 0;
             for path in packets.iter().take(10) {
                 let data = fs::read(path).unwrap();
