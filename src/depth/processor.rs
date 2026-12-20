@@ -105,6 +105,7 @@ pub(crate) struct CpuDepthProcessor {
 impl CpuDepthProcessor {
     /// What this processor runs on, for
     /// [`Kinect::depth_processor`](crate::Kinect::depth_processor).
+    #[cfg_attr(all(feature = "cuda", target_os = "linux"), allow(dead_code))]
     pub(crate) const NAME: &str = "CPU";
 
     pub(crate) fn new(tables: DepthTables) -> Self {

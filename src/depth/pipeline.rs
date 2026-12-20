@@ -6,14 +6,25 @@
 //! PacketSource -> [depth-source thread] -> mailbox -> [depth thread] -> mailbox -> DepthFrameReceiver
 //! ```
 
-use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, mpsc};
 use std::thread::{self, JoinHandle};
 
-use crate::depth::{CpuDepthProcessor, DepthFrame, DepthPacket, DepthTables, process};
+#[cfg(not(all(feature = "cuda", target_os = "linux")))]
+use crate::depth::CpuDepthProcessor;
+#[cfg(all(feature = "cuda", target_os = "linux"))]
+use crate::depth::CudaDepthProcessor;
+use crate::depth::{DepthFrame, DepthPacket, DepthTables, process};
 use crate::pipeline::mailbox::{self, Closer};
 use crate::pipeline::{PacketSource, join, run_source};
-use crate::{DepthFrameReceiver, StreamCounters, StreamStats, error};
+use crate::{DepthFrameReceiver, Error, StreamCounters, StreamStats, error};
+
+/// What [`DepthPipeline::start`] processes with: CUDA with the `cuda`
+/// feature, the CPU without it.
+#[cfg(all(feature = "cuda", target_os = "linux"))]
+pub(crate) const PROCESSOR_NAME: &str = CudaDepthProcessor::NAME;
+#[cfg(not(all(feature = "cuda", target_os = "linux")))]
+pub(crate) const PROCESSOR_NAME: &str = CpuDepthProcessor::NAME;
 
 /// Owns the source and depth threads of a depth stream.
 ///
@@ -30,11 +41,9 @@ pub(crate) struct DepthPipeline {
 }
 
 impl DepthPipeline {
-    /// Spawns the depth thread, which processes packets on the CPU with
-    /// `tables`, then the source thread to read packets from `source`.
-    ///
-    /// Unlike the color pipeline there's no ready handshake: the CPU
-    /// processor has no setup that can fail.
+    /// Spawns the depth thread, which processes packets with `tables`, and
+    /// waits until it's ready, then spawns the source thread to read packets
+    /// from `source`.
     pub(crate) fn start(
         source: impl PacketSource<Packet = DepthPacket>,
         tables: DepthTables,
@@ -45,6 +54,12 @@ impl DepthPipeline {
 
         let (packet_tx, packet_rx) = mailbox::mailbox(policy);
         let (frame_tx, frame_rx) = mailbox::mailbox(policy);
+        let (ready_tx, ready_rx) = mpsc::sync_channel(1);
+
+        #[cfg(all(feature = "cuda", target_os = "linux"))]
+        let process = process::run_gpu;
+        #[cfg(not(all(feature = "cuda", target_os = "linux")))]
+        let process = process::run_cpu;
 
         let mut pipeline = DepthPipeline {
             stop: stop.clone(),
@@ -57,12 +72,17 @@ impl DepthPipeline {
 
         // from here on, an early return drops the pipeline, which joins
         // whatever was spawned
-        let processor = CpuDepthProcessor::new(tables);
         let process_counters = counters.clone();
         pipeline.process =
             Some(thread::Builder::new().name("depth".into()).spawn(move || {
-                process::run_cpu(packet_rx, frame_tx, &process_counters, processor)
+                process(packet_rx, frame_tx, &process_counters, ready_tx, tables)
             })?);
+
+        if ready_rx.recv().is_err() {
+            // the depth thread has returned, so this gets its setup error
+            pipeline.shutdown()?;
+            return Err(Error::DepthProcessorSetup);
+        }
 
         pipeline.source = Some(
             thread::Builder::new()

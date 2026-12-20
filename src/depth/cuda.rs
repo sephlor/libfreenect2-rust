@@ -51,7 +51,7 @@ pub(crate) struct CudaDepthProcessor {
     enable_bilateral_filter: bool,
     enable_edge_filter: bool,
     stream: Arc<Stream>,
-    module: Arc<Module>,
+    /// Each kernel keeps the module loaded.
     kernels: Kernels,
     x_table: DeviceBuffer<f32>,
     z_table: DeviceBuffer<f32>,
@@ -109,19 +109,27 @@ impl CudaDepthProcessor {
             depth: DeviceBuffer::zeroed(&stream, PIXELS)?,
             kernels: Kernels::load(&module)?,
             stream,
-            module,
         })
     }
 
     /// `data` is a depth packet's 10 subpackets ([`PACKET_SIZE`] bytes).
     /// Writes IR amplitude and depth (mm, 0 where invalid), with row 0 at
     /// the top.
+    #[cfg(test)]
     pub(crate) fn process(
         &mut self,
         data: &[u8],
         ir_out: &mut [f32],
         depth_out: &mut [f32],
     ) -> error::Result<()> {
+        self.run(data)?;
+        self.copy_to_host(ir_out, depth_out)
+    }
+
+    /// Processes `data`, a depth packet's 10 subpackets ([`PACKET_SIZE`]
+    /// bytes), into IR and depth images in device memory, and waits until
+    /// they're done. [`copy_to_host`](Self::copy_to_host) gets them.
+    pub(crate) fn run(&mut self, data: &[u8]) -> error::Result<()> {
         self.stage1(data)?;
 
         let m = if self.enable_bilateral_filter {
@@ -170,6 +178,18 @@ impl CudaDepthProcessor {
                 ],
             )?;
         }
+        self.stream.synchronize()?;
+        Ok(())
+    }
+
+    /// Copies the images from the last [`run`](Self::run) into `ir_out` and
+    /// `depth_out`: IR amplitude and depth (mm, 0 where invalid), with row 0
+    /// at the top.
+    pub(crate) fn copy_to_host(
+        &self,
+        ir_out: &mut [f32],
+        depth_out: &mut [f32],
+    ) -> error::Result<()> {
         self.ir.copy_to_host(&self.stream, ir_out)?;
         self.depth.copy_to_host(&self.stream, depth_out)?;
         Ok(())

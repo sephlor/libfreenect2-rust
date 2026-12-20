@@ -1,6 +1,4 @@
 #[cfg(all(feature = "cuda", target_os = "linux"))]
-// used by the depth pipeline once the kernels are done
-#[allow(dead_code)]
 mod cuda;
 mod frame;
 mod parser;
@@ -9,11 +7,13 @@ mod process;
 mod processor;
 mod tables;
 
+#[cfg(all(feature = "cuda", target_os = "linux"))]
+pub(crate) use cuda::CudaDepthProcessor;
 pub use frame::{DepthFrame, DepthFrameReceiver};
 #[cfg(test)]
 pub(crate) use parser::PACKET_SIZE;
 pub(crate) use parser::{DepthPacket, DepthStreamParser};
-pub(crate) use pipeline::DepthPipeline;
+pub(crate) use pipeline::{DepthPipeline, PROCESSOR_NAME};
 pub(crate) use processor::CpuDepthProcessor;
 pub(crate) use tables::{DepthTables, P0Tables};
 

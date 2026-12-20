@@ -7,7 +7,7 @@ use log::{debug, error, info, warn};
 use nusb::DeviceInfo;
 
 use crate::camera_params::{ColorCameraParams, IrCameraParams};
-use crate::depth::{CpuDepthProcessor, DepthPacket, DepthPipeline, DepthTables, P0Tables};
+use crate::depth::{self, DepthPacket, DepthPipeline, DepthTables, P0Tables};
 use crate::error::{self, Error};
 use crate::host_memory::HostPool;
 use crate::pipeline::PacketSource;
@@ -200,10 +200,10 @@ impl Kinect {
         rgb::DECODER_NAME
     }
 
-    /// What depth packets are processed with, such as `"CPU"`, for
-    /// describing a run.
+    /// What depth packets are processed with, such as `"GPU (CUDA)"`, for
+    /// describing a run. Picked by the `cuda` feature.
     pub fn depth_processor(&self) -> &'static str {
-        CpuDepthProcessor::NAME
+        depth::PROCESSOR_NAME
     }
 
     /// A [`Registration`] between this Kinect's depth and color cameras, or

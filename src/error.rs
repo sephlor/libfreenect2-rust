@@ -109,6 +109,10 @@ pub enum Error {
     #[error("decoder setup failed")]
     DecoderSetup,
 
+    /// The depth thread stopped before it was ready.
+    #[error("depth processor setup failed")]
+    DepthProcessorSetup,
+
     /// A pipeline thread panicked. The panic message is printed by the
     /// panic hook.
     #[error("{0} thread panicked")]
