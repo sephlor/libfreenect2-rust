@@ -12,7 +12,11 @@ use crate::depth::{DepthTables, HEIGHT, WIDTH};
 
 /// Tuning constants, from DepthPacketProcessor::Parameters
 /// (depth_packet_processor.cpp). The KDE ones are left out.
-struct Parameters {
+///
+/// `repr(C)` because the CUDA processor uploads it as is: `DepthParams` in
+/// kernels/depth.cu mirrors it field for field.
+#[repr(C)]
+pub(super) struct Parameters {
     ab_multiplier: f32,
     ab_multiplier_per_frq: [f32; 3],
     ab_output_multiplier: f32,

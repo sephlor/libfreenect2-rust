@@ -1,3 +1,7 @@
+#[cfg(all(feature = "cuda", target_os = "linux"))]
+// used by the depth pipeline once the kernels are done
+#[allow(dead_code)]
+mod cuda;
 mod frame;
 mod parser;
 mod pipeline;
