@@ -6,7 +6,10 @@ fn main() {
     println!("cargo:rerun-if-env-changed=CUDA_HOME");
 
     // Cargo exposes enabled features to build scripts as CARGO_FEATURE_<NAME>.
-    if env::var_os("CARGO_FEATURE_CUDA").is_none() {
+    // The feature only takes effect on Linux, matching the cfgs in src/.
+    if env::var_os("CARGO_FEATURE_CUDA").is_none()
+        || env::var("CARGO_CFG_TARGET_OS").as_deref() != Ok("linux")
+    {
         return;
     }
 

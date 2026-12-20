@@ -24,7 +24,7 @@ mod error;
 mod frame;
 mod host_memory;
 mod kinect;
-#[cfg(feature = "cuda")]
+#[cfg(all(feature = "cuda", target_os = "linux"))]
 mod nvjpeg;
 mod protocol;
 mod replay;

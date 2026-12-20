@@ -1,7 +1,7 @@
 use std::sync::mpsc::SyncSender;
 use std::time::Instant;
 
-#[cfg(feature = "cuda")]
+#[cfg(all(feature = "cuda", target_os = "linux"))]
 use cuda_core::{Context, DeviceBuffer};
 use log::{debug, info, warn};
 use zune_jpeg::JpegDecoder;
@@ -10,7 +10,7 @@ use zune_jpeg::zune_core::colorspace::ColorSpace;
 use zune_jpeg::zune_core::options::DecoderOptions;
 
 use crate::frame::FrameTimings;
-#[cfg(feature = "cuda")]
+#[cfg(all(feature = "cuda", target_os = "linux"))]
 use crate::nvjpeg::{self, Handle, State};
 use crate::rgb::JpegPacket;
 use crate::rgb::mailbox::{Closed, Receiver, Sender};
@@ -22,7 +22,7 @@ use crate::{Frame, StreamCounters, error};
 /// succeeds. If setup fails, `ready` drops without sending, so
 /// [`ColorPipeline::start`](crate::rgb::ColorPipeline::start) fails before
 /// any packets are sent.
-#[cfg(feature = "cuda")]
+#[cfg(all(feature = "cuda", target_os = "linux"))]
 pub(crate) fn run_gpu(
     packets: Receiver<JpegPacket>,
     frames: Sender<Frame>,
@@ -101,7 +101,7 @@ pub(crate) fn run_gpu(
 /// Decodes on the CPU with zune-jpeg.
 ///
 /// Has no setup that can fail, so it sends on `ready` straight away.
-#[cfg_attr(feature = "cuda", allow(dead_code))]
+#[cfg_attr(all(feature = "cuda", target_os = "linux"), allow(dead_code))]
 pub(crate) fn run_cpu(
     packets: Receiver<JpegPacket>,
     frames: Sender<Frame>,

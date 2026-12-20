@@ -11,22 +11,22 @@ pub enum Error {
     Usb(#[source] UsbError),
 
     /// A CUDA driver call failed.
-    #[cfg(feature = "cuda")]
+    #[cfg(all(feature = "cuda", target_os = "linux"))]
     #[error("CUDA driver error: {0}")]
     CudaDriver(#[from] cuda_core::DriverError),
 
     /// CUDA device setup failed.
-    #[cfg(feature = "cuda")]
+    #[cfg(all(feature = "cuda", target_os = "linux"))]
     #[error("CUDA device error: {0}")]
     CudaDevice(#[from] cuda_async::error::DeviceError),
 
     /// An nvJPEG call returned this non-success status.
-    #[cfg(feature = "cuda")]
+    #[cfg(all(feature = "cuda", target_os = "linux"))]
     #[error("nvJPEG call failed with status {0}")]
     NvJpeg(std::ffi::c_int),
 
     /// The decode output buffer is smaller than the image.
-    #[cfg(feature = "cuda")]
+    #[cfg(all(feature = "cuda", target_os = "linux"))]
     #[error("decode output buffer too small: need {needed} bytes, got {got}")]
     OutputTooSmall {
         /// Bytes the image needs.

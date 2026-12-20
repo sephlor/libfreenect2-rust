@@ -102,6 +102,8 @@ fn run() -> Result<(), Box<dyn Error>> {
         .with_intra_threads(4)?;
     // Registering directly (rather than with_execution_providers) returns the
     // error, so we know which provider the session actually runs on.
+    // ort is built with CUDA on Linux and CoreML on macOS (see Cargo.toml).
+    #[cfg(target_os = "linux")]
     let ep_name = match ep::CUDA::default().register(&mut builder) {
         Ok(()) => ep::CUDA::NAME,
         Err(e) => {
@@ -109,6 +111,16 @@ fn run() -> Result<(), Box<dyn Error>> {
             ep::CPU::NAME
         }
     };
+    #[cfg(target_os = "macos")]
+    let ep_name = match ep::CoreML::default().register(&mut builder) {
+        Ok(()) => ep::CoreML::NAME,
+        Err(e) => {
+            warn!("CoreML unavailable, falling back to CPU: {e}");
+            ep::CPU::NAME
+        }
+    };
+    #[cfg(not(any(target_os = "linux", target_os = "macos")))]
+    let ep_name = ep::CPU::NAME;
     let mut model = builder.commit_from_file(&model_path)?;
 
     info!("inference on: {ep_name}");

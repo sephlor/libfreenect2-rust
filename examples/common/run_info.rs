@@ -19,7 +19,7 @@ impl RunInfo {
             "release"
         };
         // The library picks its decoder at compile time with the same feature.
-        let decode = if cfg!(feature = "cuda") {
+        let decode = if cfg!(all(feature = "cuda", target_os = "linux")) {
             "GPU (nvJPEG)"
         } else {
             "CPU (zune-jpeg)"

@@ -50,9 +50,9 @@ impl ColorPipeline {
         let (frame_tx, frame_rx) = mailbox::mailbox(policy);
         let (ready_tx, ready_rx) = mpsc::sync_channel(1);
 
-        #[cfg(feature = "cuda")]
+        #[cfg(all(feature = "cuda", target_os = "linux"))]
         let decode = decode::run_gpu;
-        #[cfg(not(feature = "cuda"))]
+        #[cfg(not(all(feature = "cuda", target_os = "linux")))]
         let decode = decode::run_cpu;
 
         let mut pipeline = ColorPipeline {

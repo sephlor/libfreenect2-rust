@@ -1,15 +1,15 @@
 //! Host memory for JPEG packets: pinned through CUDA when the `cuda` feature
 //! is on, plain heap memory otherwise. Both backends expose the same API.
-#[cfg(feature = "cuda")]
+#[cfg(all(feature = "cuda", target_os = "linux"))]
 mod cuda;
-#[cfg(feature = "cuda")]
+#[cfg(all(feature = "cuda", target_os = "linux"))]
 pub(crate) use cuda::HostBuffer;
-#[cfg(feature = "cuda")]
+#[cfg(all(feature = "cuda", target_os = "linux"))]
 pub(crate) use cuda::HostPool;
 
-#[cfg(not(feature = "cuda"))]
+#[cfg(not(all(feature = "cuda", target_os = "linux")))]
 mod heap;
-#[cfg(not(feature = "cuda"))]
+#[cfg(not(all(feature = "cuda", target_os = "linux")))]
 pub(crate) use heap::HostBuffer;
-#[cfg(not(feature = "cuda"))]
+#[cfg(not(all(feature = "cuda", target_os = "linux")))]
 pub(crate) use heap::HostPool;

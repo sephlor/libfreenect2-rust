@@ -10,12 +10,16 @@ default = ["cuda"]
 cuda = ["dep:cuda-async", "dep:cuda-core"]
 
 [dependencies]
-cuda-async = { git = "https://github.com/sephlor/cuda-rust.git", branch = "new_mem_pool_with_params", optional = true }
-cuda-core = { git = "https://github.com/sephlor/cuda-rust.git", branch = "new_mem_pool_with_params", optional = true }
 log = "0.4.35"
 nusb = "0.2"
 thiserror = "2.0.21"
 zune-jpeg = "0.5.15"
+
+# GPU backends differ per OS: CUDA + nvJPEG on Linux, CoreML on macOS. The
+# `cuda` feature only takes effect on Linux, so the same commands work on both.
+[target.'cfg(target_os = "linux")'.dependencies]
+cuda-async = { git = "https://github.com/sephlor/cuda-rust.git", branch = "new_mem_pool_with_params", optional = true }
+cuda-core = { git = "https://github.com/sephlor/cuda-rust.git", branch = "new_mem_pool_with_params", optional = true }
 
 [dev-dependencies]
 clap = { version = "4.6.10", features = ["derive"] }
@@ -27,9 +31,14 @@ image = "0.25.10"
 imageproc = "0.27.0"
 jpeg-encoder = "0.7"
 ndarray = "0.17.2"
-ort = { version = "2.0.0-rc.15", features = ["cuda"] }
+ort = "2.0.0-rc.15"
 ultralytics-inference = "0.0.62"
 winit = "0.30"
 
 [target.'cfg(target_os = "linux")'.dev-dependencies]
+ort = { version = "2.0.0-rc.15", features = ["cuda"] }
 ultralytics-inference = { version = "0.0.62", features = ["cuda"] }
+
+[target.'cfg(target_os = "macos")'.dev-dependencies]
+ort = { version = "2.0.0-rc.15", features = ["coreml"] }
+ultralytics-inference = { version = "0.0.62", features = ["coreml"] }
