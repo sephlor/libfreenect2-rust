@@ -120,6 +120,16 @@ impl CpuDepthProcessor {
         }
     }
 
+    /// With the filters on or off, for comparing against the CUDA processor.
+    #[cfg(all(test, feature = "cuda", target_os = "linux"))]
+    pub(super) fn with_filters(tables: DepthTables, bilateral: bool, edge: bool) -> Self {
+        Self {
+            enable_bilateral_filter: bilateral,
+            enable_edge_filter: edge,
+            ..Self::new(tables)
+        }
+    }
+
     /// `data` is a depth packet's 10 subpackets. Writes IR amplitude and
     /// depth (mm, 0 where invalid), with row 0 at the top.
     pub(crate) fn process(&mut self, data: &[u8], ir_out: &mut [f32], depth_out: &mut [f32]) {

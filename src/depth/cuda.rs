@@ -25,12 +25,14 @@ const GRID_SIZE: u32 = PIXELS.div_ceil(BLOCK_SIZE as usize) as u32;
 /// The kernels in kernels/depth.cu.
 struct Kernels {
     stage1: Function,
+    stage2: Function,
 }
 
 impl Kernels {
     fn load(module: &Arc<Module>) -> error::Result<Self> {
         Ok(Self {
             stage1: module.load_function("stage1")?,
+            stage2: module.load_function("stage2")?,
         })
     }
 }
@@ -51,6 +53,9 @@ pub(crate) struct CudaDepthProcessor {
     packet: DeviceBuffer<u8>,
     /// Per pixel, for each of the 3 frequencies: IR a, IR b, amplitude.
     m: DeviceBuffer<[f32; 9]>,
+    /// The output images.
+    ir: DeviceBuffer<f32>,
+    depth: DeviceBuffer<f32>,
 }
 
 impl CudaDepthProcessor {
@@ -80,10 +85,40 @@ impl CudaDepthProcessor {
             ],
             packet: DeviceBuffer::zeroed(&stream, PACKET_SIZE)?,
             m: DeviceBuffer::zeroed(&stream, PIXELS)?,
+            ir: DeviceBuffer::zeroed(&stream, PIXELS)?,
+            depth: DeviceBuffer::zeroed(&stream, PIXELS)?,
             kernels: Kernels::load(&module)?,
             stream,
             module,
         })
+    }
+
+    /// `data` is a depth packet's 10 subpackets ([`PACKET_SIZE`] bytes).
+    /// Writes IR amplitude and depth (mm, 0 where invalid), with row 0 at
+    /// the top.
+    ///
+    /// The filters aren't ported yet, so for now this matches
+    /// [`CpuDepthProcessor`](super::CpuDepthProcessor) with both off.
+    pub(crate) fn process(
+        &mut self,
+        data: &[u8],
+        ir_out: &mut [f32],
+        depth_out: &mut [f32],
+    ) -> error::Result<()> {
+        self.stage1(data)?;
+        self.launch(
+            &self.kernels.stage2,
+            [
+                self.m.cu_deviceptr(),
+                self.x_table.cu_deviceptr(),
+                self.z_table.cu_deviceptr(),
+                self.ir.cu_deviceptr(),
+                self.depth.cu_deviceptr(),
+            ],
+        )?;
+        self.ir.copy_to_host(&self.stream, ir_out)?;
+        self.depth.copy_to_host(&self.stream, depth_out)?;
+        Ok(())
     }
 
     /// Uploads `data`, a depth packet's 10 subpackets ([`PACKET_SIZE`]
@@ -154,9 +189,13 @@ fn upload_params(module: &Arc<Module>, params: &Parameters) -> error::Result<()>
 
 #[cfg(test)]
 mod tests {
+    use std::path::PathBuf;
+    use std::{env, fs};
+
     use super::*;
-    use crate::IrCameraParams;
     use crate::depth::{CpuDepthProcessor, P0Tables};
+    use crate::protocol::response::parse_ir_camera_params;
+    use crate::{IrCameraParams, replay};
 
     /// Deterministic noise (xorshift32), so the tests see many different
     /// values.
@@ -244,5 +283,92 @@ mod tests {
         );
         // the noise hits the saturated case too
         assert!(saturated > 0);
+    }
+
+    /// Runs both processors on `data` and checks they give the same images:
+    /// IR exactly, depth within 0.01% (0.45 mm at 4.5 m), since CUDA's
+    /// atan2f, logf and expf round differently from Rust's. Returns how many
+    /// pixels have depth.
+    fn assert_matches_cpu(
+        cpu: &mut CpuDepthProcessor,
+        gpu: &mut CudaDepthProcessor,
+        data: &[u8],
+    ) -> usize {
+        let [mut cpu_ir, mut cpu_depth, mut gpu_ir, mut gpu_depth] =
+            [(); 4].map(|_| vec![0.0; PIXELS]);
+        cpu.process(data, &mut cpu_ir, &mut cpu_depth);
+        gpu.process(data, &mut gpu_ir, &mut gpu_depth).unwrap();
+
+        let ir_bits = |ir: &[f32]| ir.iter().map(|v| v.to_bits()).collect::<Vec<_>>();
+        assert!(ir_bits(&cpu_ir) == ir_bits(&gpu_ir), "IR differs");
+
+        let differ: Vec<_> = (0..PIXELS)
+            .filter(|&i| {
+                let (expected, got) = (cpu_depth[i], gpu_depth[i]);
+                (expected - got).abs() > 1e-4 * expected.abs().max(1.0)
+            })
+            .map(|i| (i, cpu_depth[i], gpu_depth[i]))
+            .collect();
+        assert!(
+            differ.is_empty(),
+            "{} depth pixels differ, first few (index, cpu, gpu): {:?}",
+            differ.len(),
+            &differ[..differ.len().min(5)]
+        );
+
+        cpu_depth.iter().filter(|&&depth| depth > 0.0).count()
+    }
+
+    #[test]
+    fn unfiltered_process_matches_the_cpu() {
+        let mut cpu = CpuDepthProcessor::with_filters(tables(), false, false);
+        let mut gpu = CudaDepthProcessor::new(&tables()).unwrap();
+
+        let with_depth = assert_matches_cpu(&mut cpu, &mut gpu, &noise(PACKET_SIZE, 2));
+        // the noise gets through phase unwrapping often enough to test depth
+        assert!(with_depth > PIXELS / 10, "{with_depth}");
+    }
+
+    /// Like [`unfiltered_process_matches_the_cpu`], on the first packets of
+    /// the recording in the directory `DEPTH_RECORDING`.
+    #[test]
+    #[ignore = "needs a recording with depth: set DEPTH_RECORDING to its directory"]
+    fn unfiltered_process_matches_the_cpu_on_a_recording() {
+        let dir = PathBuf::from(env::var_os("DEPTH_RECORDING").expect("DEPTH_RECORDING"));
+        let calibration = replay::read_calibration(&dir);
+        let ir_params = calibration
+            .ir_params
+            .as_deref()
+            .and_then(parse_ir_camera_params);
+        let p0 = calibration
+            .p0_tables
+            .as_deref()
+            .and_then(P0Tables::from_response);
+        let (Some(ir_params), Some(p0)) = (ir_params, p0) else {
+            panic!("{} has no depth calibration", dir.display());
+        };
+
+        let mut packets: Vec<PathBuf> = fs::read_dir(&dir)
+            .unwrap()
+            .map(|entry| entry.unwrap().path())
+            .filter(|path| {
+                path.file_name()
+                    .and_then(|name| name.to_str())
+                    .is_some_and(|name| name.starts_with("depth_") && name.ends_with(".bin"))
+            })
+            .collect();
+        packets.sort();
+        assert!(!packets.is_empty(), "no depth packets in {}", dir.display());
+
+        let mut cpu =
+            CpuDepthProcessor::with_filters(DepthTables::new(&ir_params, &p0), false, false);
+        let mut gpu = CudaDepthProcessor::new(&DepthTables::new(&ir_params, &p0)).unwrap();
+        let mut with_depth = 0;
+        for path in packets.iter().take(10) {
+            let data = fs::read(path).unwrap();
+            assert_eq!(data.len(), PACKET_SIZE, "{}", path.display());
+            with_depth += assert_matches_cpu(&mut cpu, &mut gpu, &data);
+        }
+        assert!(with_depth > 0);
     }
 }

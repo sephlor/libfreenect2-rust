@@ -131,6 +131,131 @@ static __device__ void process_measurement_triple(float ab_multiplier_per_frq,
     out[2] = ir_amplitude;
 }
 
+// TAU and the f32 log constants Rust's std uses.
+#define TAU 6.283185307179586
+#define LOG10_2 0.301029995663981195213738894724493027f
+#define LOG2_10 3.32192809488736234787031942948939018f
+
+// CpuDepthProcessor::transform_measurements: (a, b, amplitude) to (phase,
+// filtered amplitude, amplitude).
+static __device__ float3 transform_measurements(float a, float b, float amplitude)
+{
+    float phase = atan2f(b, a);
+    if (phase < 0.0f) {
+        phase = (float)((double)phase + TAU);
+    }
+    if (isnan(phase)) {
+        phase = 0.0f;
+    }
+    float filtered = sqrtf(a * a + b * b) * params.ab_multiplier;
+    return make_float3(phase, filtered, amplitude);
+}
+
+// CpuDepthProcessor::process_pixel_stage2: phase unwrapping across the 3
+// frequencies, then phase to depth. Returns IR, depth and IR sum.
+//
+// Every literal is a float, as in the Rust, except where the Rust works in f64.
+static __device__ float3 process_pixel_stage2(unsigned i, const Measurements& m,
+                                              const float* __restrict__ x_table,
+                                              const float* __restrict__ z_table)
+{
+    float3 m0 = transform_measurements(m.v[0], m.v[1], m.v[2]);
+    float3 m1 = transform_measurements(m.v[3], m.v[4], m.v[5]);
+    float3 m2 = transform_measurements(m.v[6], m.v[7], m.v[8]);
+
+    float ir_sum = m0.y + m1.y + m2.y;
+
+    float ir_min = fminf(fminf(m0.y, m1.y), m2.y);
+    float phase;
+    if (ir_min < params.individual_ab_threshold || ir_sum < params.ab_threshold) {
+        phase = 0.0f;
+    } else {
+        // the C++ does these in double, through M_PI
+        float t0 = (float)((double)m0.x / TAU * 3.0);
+        float t1 = (float)((double)m1.x / TAU * 15.0);
+        float t2 = (float)((double)m2.x / TAU * 2.0);
+
+        float t5 = floorf((t1 - t0) * 0.333333f + 0.5f) * 3.0f + t0;
+        float t3 = -t2 + t5;
+        float t4 = t3 * 2.0f;
+
+        bool c1 = t4 >= -t4; // true if t4 positive
+
+        float f1 = c1 ? 2.0f : -2.0f;
+        float f2 = c1 ? 0.5f : -0.5f;
+        t3 *= f2;
+        t3 = (t3 - floorf(t3)) * f1;
+
+        bool c2 = 0.5f < fabsf(t3) && fabsf(t3) < 1.5f;
+
+        float t6 = c2 ? t5 + 15.0f : t5;
+        float t7 = c2 ? t1 + 15.0f : t1;
+
+        float t8 = (floorf((-t2 + t6) * 0.5f + 0.5f) * 2.0f + t2) * 0.5f;
+
+        t6 *= 0.333333f; // = / 3
+        t7 *= 0.066667f; // = / 15
+
+        // transformed phase measurements (they are transformed and divided
+        // by the values the original values were multiplied with)
+        float t9 = t8 + t6 + t7;
+        float t10 = t9 * 0.333333f; // some avg
+
+        t6 = (float)((double)t6 * TAU);
+        t7 = (float)((double)t7 * TAU);
+        t8 = (float)((double)t8 * TAU);
+
+        // some cross product
+        float t8_new = t7 * 0.826977f - t8 * 0.110264f;
+        float t6_new = t8 * 0.551318f - t6 * 0.826977f;
+        float t7_new = t6 * 0.110264f - t7 * 0.551318f;
+
+        float norm = t8_new * t8_new + t6_new * t6_new + t7_new * t7_new;
+        float mask = t9 >= 0.0f ? 1.0f : 0.0f;
+        t10 *= mask;
+
+        bool slope_positive = 0.0f < params.ab_confidence_slope;
+
+        float ir_max = fmaxf(fmaxf(m0.y, m1.y), m2.y);
+        float ir_x = slope_positive ? ir_min : ir_max;
+
+        ir_x = logf(ir_x);
+        ir_x = (ir_x * params.ab_confidence_slope * LOG10_2 + params.ab_confidence_offset)
+               * LOG2_10;
+        ir_x = expf(ir_x);
+        ir_x = fminf(fmaxf(ir_x, params.min_dealias_confidence), params.max_dealias_confidence);
+        ir_x *= ir_x;
+
+        float mask2 = ir_x >= norm ? 1.0f : 0.0f;
+
+        phase = t10 * mask2;
+    }
+
+    // this seems to be the phase to depth mapping :)
+    float z_multiplier = z_table[i];
+    float x_multiplier = x_table[i];
+
+    if (0.0f < phase) {
+        phase += params.phase_offset;
+    }
+
+    float depth_linear = z_multiplier * phase;
+    float max_depth = phase * params.unambiguous_dist * 2.0f;
+
+    bool cond1 = 0.0f < depth_linear && 0.0f < max_depth;
+
+    x_multiplier =
+        (float)(((double)x_multiplier * 90.0) / ((double)(max_depth * max_depth) * 8192.0));
+
+    float depth_fit = fmaxf(depth_linear / (-depth_linear * x_multiplier + 1.0f), 0.0f);
+    float depth = cond1 ? depth_fit : depth_linear;
+
+    // ir avg
+    float ir = fminf((m0.z + m1.z + m2.z) * 0.3333333f * params.ab_output_multiplier, 65535.0f);
+
+    return make_float3(ir, depth, ir_sum);
+}
+
 extern "C" {
 
 // CpuDepthProcessor::process_pixel_stage1, one thread per pixel: decodes the
@@ -164,6 +289,29 @@ __global__ void stage1(const unsigned short* __restrict__ data,
                                    *trig[frequency], m0, m1, m2, &out.v[first]);
     }
     m[i] = out;
+}
+
+// CpuDepthProcessor::process_pixel_stage2 with the edge filter off: IR and
+// depth for pixel i, written with row 0 at the top.
+__global__ void stage2(const Measurements* __restrict__ m,
+                       const float* __restrict__ x_table,
+                       const float* __restrict__ z_table,
+                       float* __restrict__ ir_out,
+                       float* __restrict__ depth_out)
+{
+    unsigned i = blockIdx.x * blockDim.x + threadIdx.x;
+    if (i >= WIDTH * HEIGHT) {
+        return;
+    }
+    unsigned x = i % WIDTH;
+    unsigned y = i / WIDTH;
+
+    float3 out = process_pixel_stage2(i, m[i], x_table, z_table);
+
+    // the measurements are bottom row first, the output top row first
+    unsigned flipped = (HEIGHT - 1 - y) * WIDTH + x;
+    ir_out[flipped] = out.x;
+    depth_out[flipped] = out.y;
 }
 
 }
