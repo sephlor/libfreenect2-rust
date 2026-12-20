@@ -7,14 +7,14 @@ use log::{debug, error, info, warn};
 use nusb::DeviceInfo;
 
 use crate::camera_params::{ColorCameraParams, IrCameraParams};
-use crate::depth::{DepthPacket, DepthPipeline, DepthTables, P0Tables};
+use crate::depth::{CpuDepthProcessor, DepthPacket, DepthPipeline, DepthTables, P0Tables};
 use crate::error::{self, Error};
 use crate::host_memory::HostPool;
 use crate::pipeline::PacketSource;
 use crate::protocol::{Command, CommandTransaction, response};
 use crate::registration::Registration;
 use crate::replay::{self, Recording, ReplaySource};
-use crate::rgb::{ColorPipeline, JpegPacket};
+use crate::rgb::{self, ColorPipeline, JpegPacket};
 use crate::usb::bulk_stream::UsbSource;
 use crate::usb::iso_stream::IsoSource;
 use crate::usb::recorder::{CalibrationResponses, Recorder, RecordingSource};
@@ -192,6 +192,18 @@ impl Kinect {
             Backend::Device(_) => calibrated,
             Backend::Replay { dir, .. } => calibrated && replay::has_depth_packets(dir),
         }
+    }
+
+    /// What color frames are decoded with, such as `"GPU (nvJPEG)"`, for
+    /// describing a run. Picked by the `cuda` feature.
+    pub fn color_decoder(&self) -> &'static str {
+        rgb::DECODER_NAME
+    }
+
+    /// What depth packets are processed with, such as `"CPU"`, for
+    /// describing a run.
+    pub fn depth_processor(&self) -> &'static str {
+        CpuDepthProcessor::NAME
     }
 
     /// A [`Registration`] between this Kinect's depth and color cameras, or

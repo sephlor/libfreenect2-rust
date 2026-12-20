@@ -99,6 +99,10 @@ pub(crate) struct CpuDepthProcessor {
 }
 
 impl CpuDepthProcessor {
+    /// What this processor runs on, for
+    /// [`Kinect::depth_processor`](crate::Kinect::depth_processor).
+    pub(crate) const NAME: &str = "CPU";
+
     pub(crate) fn new(tables: DepthTables) -> Self {
         Self {
             tables,

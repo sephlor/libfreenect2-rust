@@ -125,7 +125,7 @@ fn run() -> Result<(), Box<dyn Error>> {
 
     info!("inference on: {ep_name}");
 
-    let mut run_info = RunInfo::new();
+    let mut run_info = RunInfo::new(&kinect);
     run_info.add("pipeline", "custom");
     run_info.add("execution provider", ep_name);
     run_info.add("model", model_path.display());

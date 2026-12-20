@@ -23,6 +23,13 @@ use crate::pipeline::{PacketSource, join, run_source};
 use crate::rgb::{JpegPacket, decode};
 use crate::{Error, Frame, FrameReceiver, StreamCounters, StreamStats, error};
 
+/// What [`ColorPipeline::start`] decodes with: nvJPEG with the `cuda`
+/// feature, zune-jpeg without it.
+#[cfg(all(feature = "cuda", target_os = "linux"))]
+pub(crate) const DECODER_NAME: &str = decode::GPU_NAME;
+#[cfg(not(all(feature = "cuda", target_os = "linux")))]
+pub(crate) const DECODER_NAME: &str = decode::CPU_NAME;
+
 /// Owns the source and decode threads of a color stream.
 ///
 /// [`stop`](Self::stop) or dropping it stops the source thread, then the

@@ -70,10 +70,10 @@ fn run() -> Result<(), Box<dyn Error>> {
         info!("no depth calibration or packets, depth is off");
     }
 
-    let mut run_info = RunInfo::new();
+    let mut run_info = RunInfo::new(&kinect);
     run_info.add("source", source);
     if depth {
-        run_info.add("depth", "CPU processor");
+        run_info.add("depth", kinect.depth_processor());
     }
     if args.record.is_some() {
         kinect.record_to(new_recording_dir());

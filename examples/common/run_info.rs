@@ -3,6 +3,8 @@
 
 use std::process::Command;
 
+use libfreenect2_rust::Kinect;
+
 /// What was run and where. Examples add their own fields (pipeline, model,
 /// ...); the build and machine details are filled in by [`new`](Self::new).
 pub struct RunInfo {
@@ -11,23 +13,18 @@ pub struct RunInfo {
 }
 
 impl RunInfo {
-    /// Captures the build profile, decoder, GPU and git commit.
-    pub fn new() -> Self {
+    /// Captures `kinect`'s color decoder, the build profile, GPU and git
+    /// commit.
+    pub fn new(kinect: &Kinect) -> Self {
         let profile = if cfg!(debug_assertions) {
             "debug"
         } else {
             "release"
         };
-        // The library picks its decoder at compile time with the same feature.
-        let decode = if cfg!(all(feature = "cuda", target_os = "linux")) {
-            "GPU (nvJPEG)"
-        } else {
-            "CPU (zune-jpeg)"
-        };
         Self {
             fields: Vec::new(),
             environment: vec![
-                ("decode", decode.to_string()),
+                ("color decode", kinect.color_decoder().to_string()),
                 ("GPU", gpu_name()),
                 ("git commit", git_commit()),
                 ("build profile", profile.to_string()),

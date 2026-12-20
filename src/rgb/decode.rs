@@ -16,6 +16,14 @@ use crate::pipeline::mailbox::{Closed, Receiver, Sender};
 use crate::rgb::JpegPacket;
 use crate::{Frame, StreamCounters, error};
 
+/// What [`run_gpu`] decodes with, for [`Kinect::color_decoder`](crate::Kinect::color_decoder).
+#[cfg(all(feature = "cuda", target_os = "linux"))]
+pub(crate) const GPU_NAME: &str = "GPU (nvJPEG)";
+
+/// What [`run_cpu`] decodes with.
+#[cfg_attr(all(feature = "cuda", target_os = "linux"), allow(dead_code))]
+pub(crate) const CPU_NAME: &str = "CPU (zune-jpeg)";
+
 /// Decodes on the GPU with nvJPEG.
 ///
 /// Sends on `ready` once setup (CUDA context, nvJPEG handle and state)

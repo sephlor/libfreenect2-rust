@@ -62,7 +62,7 @@ fn run() -> Result<(), Box<dyn Error>> {
 
     info!("inference on: {}", model.execution_provider());
 
-    let mut run_info = RunInfo::new();
+    let mut run_info = RunInfo::new(&kinect);
     run_info.add("pipeline", "ultralytics");
     run_info.add("execution provider", model.execution_provider());
     run_info.add("model", model_path.display());
