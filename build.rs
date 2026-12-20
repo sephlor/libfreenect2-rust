@@ -29,6 +29,9 @@ fn main() {
 ///
 /// A cubin rather than PTX: a driver can only JIT PTX from a toolkit no newer
 /// than itself, and the toolkit here can be newer than the driver.
+///
+/// `-fmad=false` stops nvcc fusing multiplies and adds, which Rust doesn't
+/// do either, so the kernels round like the CPU processor.
 fn compile_kernels(cuda_home: &str) {
     const SOURCE: &str = "kernels/depth.cu";
     println!("cargo:rerun-if-changed={SOURCE}");
@@ -39,7 +42,13 @@ fn compile_kernels(cuda_home: &str) {
     let nvcc = PathBuf::from(cuda_home).join("bin/nvcc");
 
     let status = Command::new(&nvcc)
-        .args(["-cubin", "-O3", &format!("-arch={arch}"), "-o"])
+        .args([
+            "-cubin",
+            "-O3",
+            "-fmad=false",
+            &format!("-arch={arch}"),
+            "-o",
+        ])
         .arg(&out)
         .arg(SOURCE)
         .status()

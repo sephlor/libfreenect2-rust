@@ -203,7 +203,7 @@ impl CpuDepthProcessor {
         i32::from(lut[((i1 | i2) & 2047) as usize])
     }
 
-    fn process_pixel_stage1(&self, x: usize, y: usize, data: &[u8]) -> [f32; 9] {
+    pub(super) fn process_pixel_stage1(&self, x: usize, y: usize, data: &[u8]) -> [f32; 9] {
         let raw = |sub: usize| self.decode_pixel_measurement(data, sub, x, y);
 
         let mut m = [0.0; 9];
