@@ -130,7 +130,7 @@ The depth stream has its own pipeline of the same shape, fed by the IR endpoint'
 
 ## Getting started
 
-You need a Kinect v2 with its USB/power adapter, a USB 3 port, and a recent stable Rust toolchain. Developed on Linux, also tested on macOS.
+You need a Kinect v2 with its USB/power adapter, a USB 3 port, and a recent stable Rust toolchain. Developed on Linux, and tested streaming color and depth together on both Linux and macOS (see [Tested on](#tested-on)).
 
 **USB permissions** (Linux only). Create `/etc/udev/rules.d/90-kinect2.rules`, then replug the device:
 
@@ -175,9 +175,31 @@ cargo run --release --example view -- --record 30
 cargo run --release --example pose -- --replay --benchmark --headless
 ```
 
+To try the examples without a Kinect, download [a demo recording with color and depth](https://github.com/sephlor/libfreenect2-rust/releases/tag/recording-20261228-depth) (about 15 seconds, 1.6 GB), extract it into `output/recordings/`, and run:
+
+```sh
+cargo run --release --example view -- --replay output/recordings/20261228-depth
+```
+
 A benchmark with a window is held back by the display's refresh rate, so its numbers aren't throughput; the examples warn about this when they start.
 
 On exit, these examples print a summary: what was run (source, frame count, color decoder and depth processor as the library reports them, GPU, git commit, build profile, plus the pipeline, execution provider and model for the pose examples, and the saved video if there is one), the `StreamStats` drop counts, and a table of per-stage timings (decode, copy to host, library total, frame wait, the pose stages, and end to end) with mean, median, p99 and max. `view` prints the drop counts and timings for each stream it ran; "decode" is nvJPEG or zune-jpeg alone and "copy to host" the device-to-host copy after it (0 on the CPU); for depth, "decode" is the depth processing and "copy to host" the copy of its IR and depth images from the GPU (0 on the CPU); a "registration" row times the registration of each depth frame. `lost before parsing` counts gaps in the device's sequence numbers that neither handoff explains. These are usually frames the Kinect numbered but never sent, most often while the stream is starting.
+
+### Tested on
+
+Color and depth streamed together for about a minute on each, with the same Kinect v2 (firmware 4.0.3917.0), in release:
+
+| | macOS | Linux |
+|---|---|---|
+| Machine | Apple M2 | NVIDIA GB10 |
+| Color decode | CPU (zune-jpeg), 11.5 ms | GPU (nvJPEG), 2.8 ms, plus 0.2 ms copy to host |
+| Depth processing | CPU, 44 ms | CUDA, 0.4 ms, plus 0.1 ms copy to host |
+| Depth from the library | about 23 fps, 62 ms from packet to frame | 30 fps, 0.7 ms from packet to frame |
+| Color from the library | 30 fps | 30 fps |
+| USB throughput | IR 89.5 MB/s, color about 21 MB/s | the same |
+| Packets lost before parsing | 0 | 0 |
+
+The isochronous IR stream held a steady 89.5 MB/s with no lost packets on both. On macOS the depth processor drops about a quarter of the depth packets because it can't keep up; on Linux it drops none.
 
 Set `RUST_LOG=debug` for per-frame logging. The repo also includes a [devcontainer](.devcontainer) with the CUDA and Rust toolchains, and ffmpeg for `--save-video`.
 
@@ -199,7 +221,6 @@ CI checks formatting, then builds, lints and tests without CUDA, and builds with
 - The index is written as packets are saved and flushed when recording stops, so a crash loses the end of it, and a replay skips packets the index doesn't list.
 - On macOS, JPEGs and depth are processed on the CPU. Depth runs at about 23 fps on an Apple Silicon Mac in release, short of the sensor's 30.
 - Registration runs on the CPU on every platform.
-- This branch's isochronous streaming has only been tested on macOS so far, not on Linux.
 - `nusb` comes from [a fork's branch](https://github.com/sephlor/nusb/tree/paroga-iso), which implements the API proposed in [PR #263](https://github.com/kevinmehall/nusb/pull/263), until isochronous support is released.
 - Decoded frames are copied back to host memory, even when the next step is on the GPU.
 - On Linux with the `cuda` feature on, `start` panics if there's no usable GPU. Build without the feature instead.
@@ -212,8 +233,8 @@ CI checks formatting, then builds, lints and tests without CUDA, and builds with
 ## Roadmap
 
 1. Depth processing on the GPU on macOS. On Linux it already runs with CUDA.
-2. Registration on the GPU.
-3. GPU JPEG decoding on macOS.
+2. GPU JPEG decoding on macOS.
+3. Registration on the GPU.
 4. Fewer copies: keep decoded frames on the GPU, preprocess for the pose example in a CUDA kernel, and display through CUDA–OpenGL interop instead of a host copy.
 5. Other performance improvements.
 6. Cleanup: color packet parser tests using recorded packets, and tidier examples and rendering module.
